@@ -813,88 +813,43 @@ sha_link() {
 
 @test "Extracts Gitlab merge request approvals" {
     gitlab_request() {
-        [[ $1 == "projects/some%2Fproject/merge_requests/1/approval_state" ]] &&
-            echo '{"rules": '"$approval_rules"'}'
+        [[ $1 == "projects/some%2Fproject/merge_requests/1/approvals" ]] &&
+            echo "$approvals"
     }
 
-    approval_rules='[
-      {
-        "id": 1, "name": "Example",
-        "approvals_required": 2,
-        "approved_by": [
-          {"id": 1, "name": "John Doe"}
-        ],
-        "approved": false
-      }, {
-        "id": 2, "name": "Example",
-        "approvals_required": 1,
-        "approved_by": [
-          {"id": 3, "name": "Jane Doe"}
-        ],
-        "approved": true
-      }
-    ]'
-    run gitlab_merge_request_approvals "https://gitlab.example.net/some/project/-/merge_requests/1"
-    assert_output "false 2/3"
+    approvals='{
+      "approved": false,
+      "approvals_required": 3,
+      "approved_by": [
+        {"user": {"id": 1, "name": "John Doe"}},
+        {"user": {"id": 3, "name": "Jane Doe"}}
+      ],
+      "user_has_approved": false
+    }'
 
-    approval_rules='[
-      {
-        "id": 1, "name": "Example",
-        "approvals_required": 2,
-        "approved_by": [
-          {"id": 1, "name": "John Doe"},
-          {"id": 2, "name": "John Dough"}
-        ],
-        "approved": true
-      }, {
-        "id": 2, "name": "Example",
-        "approvals_required": 1,
-        "approved_by": [
-          {"id": 3, "name": "Jane Doe"}
-        ],
-        "approved": true
-      }
-    ]'
     run gitlab_merge_request_approvals "https://gitlab.example.net/some/project/-/merge_requests/1"
-    assert_output "true 3/3"
+    assert_output "false 2/3 false"
 
-    approval_rules='[
-      {
-        "id": 1, "name": "Example",
-        "approvals_required": 2,
-        "approved_by": [
-          {"id": 1, "name": "John Doe"}
-        ],
-        "approved": false
-      }, {
-        "id": 2, "name": "Example",
-        "approvals_required": 1,
-        "approved_by": [
-          {"id": 3, "name": "Jane Doe"},
-          {"id": 4, "name": "Jenn Doh"}
-        ],
-        "approved": true
-      }
-    ]'
+    approvals='{
+      "approved": true,
+      "approvals_required": 3,
+      "approved_by": [
+        {"user": {"id": 1, "name": "John Doe"}},
+        {"user": {"id": 2, "name": "John Dough"}},
+        {"user": {"id": 3, "name": "Jane Doe"}}
+      ],
+      "user_has_approved": true
+    }'
     run gitlab_merge_request_approvals "https://gitlab.example.net/some/project/-/merge_requests/1"
-    assert_output "false 3/3"
+    assert_output "true 3/3 true"
 
-    approval_rules='[
-      {
-        "id": 1, "name": "Example",
-        "approvals_required": 0,
-        "approved_by": [
-          {"id": 1, "name": "John Doe"}
-        ],
-        "approved": true
-      }
-    ]'
+    approvals='{
+      "approved": true,
+      "approvals_required": 0,
+      "approved_by": []
+    }'
     run gitlab_merge_request_approvals "https://gitlab.example.net/some/project/-/merge_requests/1"
-    assert_output "true 1/0"
-
-    approval_rules='[]'
-    run gitlab_merge_request_approvals "https://gitlab.example.net/some/project/-/merge_requests/1"
-    assert_output "true 0/0"
+    assert_output "true 0/0 false"
 }
 
 @test "Extracts Gitlab merge request threads" {
@@ -1159,6 +1114,36 @@ sha_link() {
 		   🏷  [Review] [My Team]                       🚧 Draft               (↣ main)
 
 		   ✅ 2/2   👍 1  👎 1       Threads: 1/2       CI: ❌       Can be merged: ❌
+		EOF
+    )"
+
+    approvals='false 1/2 true'
+
+    run mr_status_block "$mr" "$mr" "$approvals" "$threads"
+    assert_output "$(cat <<- EOF
+		--------------------------------------------------------------------------------
+		 Feature/XY-1234 Lorem Ipsum
+		 ⇒ https://gitlab.example.net/my/project/merge_requests/6
+		--------------------------------------------------------------------------------
+
+		   🏷  [Review] [My Team]                       🚧 Draft               (↣ main)
+
+		   ☑️ ✓1/2   👍 1  👎 1      Threads: 1/2       CI: ❌       Can be merged: ❌
+		EOF
+    )"
+
+    approvals='true 1/0 true'
+
+    run mr_status_block "$mr" "$mr" "$approvals" "$threads"
+    assert_output "$(cat <<- EOF
+		--------------------------------------------------------------------------------
+		 Feature/XY-1234 Lorem Ipsum
+		 ⇒ https://gitlab.example.net/my/project/merge_requests/6
+		--------------------------------------------------------------------------------
+
+		   🏷  [Review] [My Team]                       🚧 Draft               (↣ main)
+
+		   ✅ ✓1   👍 1  👎 1        Threads: 1/2       CI: ❌       Can be merged: ❌
 		EOF
     )"
 
