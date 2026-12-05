@@ -138,6 +138,19 @@ sample_mr_status() {
     fake_prompt "git mr status"
     echo
     mr_status_block "$mr" "$mr" "$approvals" "$threads"
+
+    mr='{
+        "title": "'"$mr_title"'", "web_url":"'"$mr_url"'",
+        "labels":["Review","My Team"], "target_branch": "main",
+        "upvotes": 1, "downvotes": 0, "merge_status": "can_be_merged",
+        "head_pipeline": {"status":"success", "web_url":"https://myapp.gitlab.com/my/project/pipelines/6"}
+    }'
+    approvals="true 2/2 true"
+    threads='1	unresolved:false	note_id:1'
+
+    fake_prompt "git mr status"
+    echo
+    mr_status_block "$mr" "$mr" "$approvals" "$threads"
 }
 
 sample_mr_update() {
