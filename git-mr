@@ -747,9 +747,36 @@ gitlab_merge_request_summary() {
 
     [[ -z $result ]] && return "$ERR_GITLAB"
 
-    [[ $result == "[]" ]] && return 0
+    if [[ $result == "[]" ]]; then
+        gitlab_cache_mr_iid "$source_branch" ""
+        return 0
+    fi
 
-    echo "$result" | jq '.[0]'
+    result=$(echo "$result" | jq '.[0]')
+    gitlab_cache_mr_iid "$source_branch" "$(gitlab_extract_iid "$result")"
+
+    echo "$result"
+}
+
+gitlab_cached_mr_iid() {
+    local source_branch=$1
+
+    [[ $GIT_MR_CACHE -eq 1 ]] || return 0
+
+    git config --get "branch.${source_branch}.mr-iid" || true
+}
+
+gitlab_cache_mr_iid() {
+    local source_branch=$1
+    local mr_iid=$2
+
+    [[ $GIT_MR_CACHE -eq 1 ]] || return 0
+
+    if [[ -n $mr_iid ]]; then
+        git config "branch.${source_branch}.mr-iid" "$mr_iid" 2>/dev/null || true
+    else
+        git config --unset "branch.${source_branch}.mr-iid" 2>/dev/null || true
+    fi
 }
 
 gitlab_merge_requests_search() {
@@ -3299,6 +3326,8 @@ EOF
        |                                             |                                       |
        | mr.git-mr-autofetch                         | GIT_MR_AUTOFETCH                      |
        | mr.git-mr-autofetch-interval                | GIT_MR_AUTOFETCH_INTERVAL             |
+       |                                             |                                       |
+       | mr.git-mr-cache                             | GIT_MR_CACHE                          |
        +---------------------------------------------+---------------------------------------+
 
        To create a Jira API Token, go to: https://id.atlassian.com/manage-profile/security/api-tokens
@@ -3403,6 +3432,7 @@ GITLAB_REMOVE_SOURCE_BRANCH_ON_MERGE=${GITLAB_REMOVE_SOURCE_BRANCH_ON_MERGE:-$(g
 GIT_MR_TIMEOUT=${GIT_MR_TIMEOUT:-$(git config --get mr.git-mr-timeout || true)}
 GIT_MR_AUTOFETCH=${GIT_MR_AUTOFETCH:-$(git config --get mr.git-mr-autofetch || true)}
 GIT_MR_AUTOFETCH_INTERVAL=${GIT_MR_AUTOFETCH_INTERVAL:-$(git config --get mr.git-mr-autofetch-interval || true)}
+GIT_MR_CACHE=${GIT_MR_CACHE:-$(git config --get mr.git-mr-cache || true)}
 
 # Defaults
 GITLAB_PROJECTS_LIMIT_MEMBER=${GITLAB_PROJECTS_LIMIT_MEMBER:-1}
@@ -3411,6 +3441,7 @@ GITLAB_REMOVE_SOURCE_BRANCH_ON_MERGE=${GITLAB_REMOVE_SOURCE_BRANCH_ON_MERGE:-1}
 GIT_MR_TIMEOUT=${GIT_MR_TIMEOUT:-10}
 GIT_MR_AUTOFETCH=${GIT_MR_AUTOFETCH:-false}
 GIT_MR_AUTOFETCH_INTERVAL=${GIT_MR_AUTOFETCH_INTERVAL:-5}
+GIT_MR_CACHE=${GIT_MR_CACHE:-1}
 
 GIT_MR_MENU_STATUS_SHOW=both
 #GIT_MR_MENU_STATUS_SHOW=title

@@ -16,7 +16,7 @@ setup_file() {
             JIRA_IP_ID       JIRA_CR_ID       JIRA_QA_ID       JIRA_OK_ID \
           GITLAB_PROJECTS_LIMIT_MEMBER \
           GIT_MR_EXTENDED GIT_MR_REQUIRED_UPVOTES GIT_MR_TIMEOUT \
-          GIT_MR_AUTOFETCH GIT_MR_AUTOFETCH_INTERVAL
+          GIT_MR_AUTOFETCH GIT_MR_AUTOFETCH_INTERVAL GIT_MR_CACHE
 
     export GIT_MR_NO_COLORS=1
     export GIT_MR_NO_TERMINAL_LINK=1
@@ -1956,6 +1956,29 @@ End"
     # Reset repo for next tests
     git reset --hard "$c3sha"
     git-push gitlab feature/AB-123-test-feature --force
+}
+
+################################################################################
+# Merge request cache
+
+@test "Caches merge request iid of branch" {
+    load "test_helper/gitlab-mock-cache.bash"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid || true
+
+    GIT_MR_CACHE=0
+    run gitlab_merge_request_summary "feature/AB-123-test-feature"
+    assert_success
+    run git config --get branch.feature/AB-123-test-feature.mr-iid
+    assert_output ""
+
+    GIT_MR_CACHE=1
+    run gitlab_merge_request_summary "feature/AB-123-test-feature"
+    assert_success
+    run git config --get branch.feature/AB-123-test-feature.mr-iid
+    assert_output "1"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
 }
 
 ################################################################################
