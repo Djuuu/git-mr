@@ -320,6 +320,12 @@ Environment-only configuration:
 ## Separator between merge request title and branch when GIT_MR_MENU_STATUS_SHOW=both 
 #GIT_MR_MENU_STATUS_TITLE_BRANCH_SEPARATOR="  "    # default
 #GIT_MR_MENU_STATUS_TITLE_BRANCH_SEPARATOR="\n   " # send to the next line
+
+## Prefix for approval count when you approved the merge request
+#GIT_MR_APPROVED_BY_ME_PREFIX="✓" # default
+## Extra styles for approval count when you approved the merge request (space-separated)
+## Available: bold, underline, italic, reverse, and colors
+#GIT_MR_APPROVED_BY_ME_STYLES="" # default
 ```
 
 #### Jira & Gitlab tokens
@@ -378,6 +384,11 @@ Similar to `git mr`, but will open browser directly.
 Displays a quick summary of the merge request, with useful indicators (tags, target branch, votes, open threads, draft status, ...)
 
 ![git mr status](doc/git-mr-status.png)
+
+Approvals are shown as _obtained_/_required_ (or just _obtained_ when no approval is required):
+* ![approvals: 1/2](doc/approvals-1-2.png) : pending
+* ![approvals: 2/2](doc/approvals-2-2.png) : approved
+* ![approvals: ✓2/2](doc/approvals-2-2-me.png) : you approved this merge request
 
 ----------------------------------------------------------------
 

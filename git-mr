@@ -273,6 +273,9 @@ colorize() {
 
     if has_colors; then
         local bold='\e[1m'; local nobold='\e[21m'
+        local underline='\e[4m'
+        local italic='\e[3m'
+        local reverse='\e[7m'
 
         local red='\e[31m';    local lightred='\e[91m'
         local green='\e[32m';  local lightgreen='\e[92m'
@@ -883,10 +886,11 @@ gitlab_merge_request_approvals() {
     [[ -n $mr_iid ]]      || exit_error "$ERR_MR" "Unable to determine mr_iid from mr_url"
     [[ -n $project_url ]] || exit_error "$ERR_MR" "Unable to determine project_url from mr_url"
 
-    gitlab_project_request "$project_url" "merge_requests/${mr_iid}/approval_state" | jq -jr '
-      ([.rules[] | .approved] | all                                      | tostring) + " " +
-      (reduce (.rules[] | .approved_by | length) as $item (0; . + $item) | tostring) + "/" +
-      (reduce (.rules[] | .approvals_required)   as $item (0; . + $item) | tostring)'
+    gitlab_project_request "$project_url" "merge_requests/${mr_iid}/approvals" | jq -jr '
+      (.approved | tostring) + " " +
+      (.approved_by | length | tostring) + "/" +
+      (.approvals_required | tostring) + " " +
+      (.user_has_approved // false | tostring )'
 }
 
 gitlab_merge_request_threads() {
@@ -1324,6 +1328,8 @@ mr_print_status() {
 
     # Approvals
     local approvals_required="${approvals#*/}"    # after '/'
+    approvals_required="${approvals_required%% *}" # before ' '
+    local approvals_by_me="${approvals##* }"      # after last ' '
     local approvals_status="${approvals%% *}"     # before ' '
     local approvals_obtained="${approvals%%/*}"   # remove '/' and after
     approvals_obtained="${approvals_obtained#* }" # remove ' ' and before
@@ -1343,15 +1349,27 @@ mr_print_status() {
             approvals_color="lightred"
         fi
 
-        approvals_display="$approvals_icon $(colorize "$approvals_obtained" "bold" "$approvals_color")"
+        local approvals_obtained_styles=("bold" "$approvals_color")
+        if [[ "$approvals_by_me" == "true"  ]]; then
+            approvals_obtained="${GIT_MR_APPROVED_BY_ME_PREFIX}${approvals_obtained}"
+            # shellcheck disable=SC2206 # Intentional word-splitting to expand array
+            approvals_obtained_styles+=($GIT_MR_APPROVED_BY_ME_STYLES)
+        fi
+
+        approvals_display="$approvals_icon $(colorize "$approvals_obtained" "${approvals_obtained_styles[@]}")"
 
         if [[ $approvals_required -gt 0 ]]; then
             approvals_display="${approvals_display}/$(colorize "$approvals_required" "bold")"
+            approvals_spacer=""
         else
             approvals_spacer="  "
         fi
+
+        if [[ "$approvals_by_me" != "true" ]]; then
+            approvals_spacer=" ${approvals_spacer}"
+        fi
     else
-        approvals_spacer="         "
+        approvals_spacer="          "
     fi
 
     # Threads
@@ -1477,9 +1495,9 @@ mr_print_status() {
     echo -en "${approvals_spacer}"
     # Threads
     if [[ $thread_count -gt 0 ]]; then
-        echo -n "       Threads: ${threads_display} "
+        echo -n "      Threads: ${threads_display} "
     else
-        echo -n "                    "
+        echo -n "                   "
     fi
     # Pipeline
     if [[ -n $ci_str ]]; then
@@ -3412,6 +3430,9 @@ GIT_MR_MENU_STATUS_SHOW=both
 #GIT_MR_MENU_STATUS_SHOW=branch
 GIT_MR_MENU_STATUS_TITLE_BRANCH_SEPARATOR="  "
 #GIT_MR_MENU_STATUS_TITLE_BRANCH_SEPARATOR="\n   "
+
+GIT_MR_APPROVED_BY_ME_PREFIX=${GIT_MR_APPROVED_BY_ME_PREFIX:-"✓"}
+GIT_MR_APPROVED_BY_ME_STYLES=${GIT_MR_APPROVED_BY_ME_STYLES:-""}
 
 ################################################################################
 # Run
