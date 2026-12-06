@@ -1051,7 +1051,7 @@ gitlab_undraft() {
     local source_branch=${1:-$(git_current_branch)}
 
     # Search existing merge request
-    local mr_summary; mr_summary=$(gitlab_merge_request_summary "$source_branch")
+    local mr_summary; gitlab_find_merge_request mr_summary "$source_branch"
     if [[ -z $mr_summary ]]; then
         echo_error "Merge request not found"
         mr_print "$source_branch"
@@ -1091,20 +1091,45 @@ gitlab_undraft() {
 
 # Async functions
 
+# Loading functions use what gitlab_find_merge_request preloaded, once.
+
 gitlab_load_mr() {
+    # Already loaded: gitlab_read_mr returns the preloaded merge request
+    [[ -n $_gitlab_preloaded_mr ]] && return 0
+
     exec {git_mr_fd_mr}< <(gitlab_merge_request "$@")
 }
 
 gitlab_load_approvals() {
+    # Already loading: gitlab_read_approvals reads the preloading file descriptor
+    if [[ -n $_gitlab_preloaded_approvals ]]; then
+        _gitlab_preloaded_approvals=
+        return 0
+    fi
+
     exec {git_mr_fd_ap}< <(gitlab_merge_request_approvals "$@")
 }
 
 gitlab_load_threads() {
+    # Already loading: gitlab_read_threads reads the preloading file descriptor
+    if [[ -n $_gitlab_preloaded_threads ]]; then
+        _gitlab_preloaded_threads=
+        return 0
+    fi
+
     exec {git_mr_fd_th}< <(gitlab_merge_request_threads "$@")
 }
 
 gitlab_read_mr() {
     local var_name=$1
+
+    # Preloaded merge request, already read from its file descriptor
+    if [[ -n $_gitlab_preloaded_mr ]]; then
+        printf -v "$var_name" '%s' "$_gitlab_preloaded_mr"
+        _gitlab_preloaded_mr=
+        return 0
+    fi
+
     IFS= read -r -d '' -u "$git_mr_fd_mr" "$var_name"
     exec {git_mr_fd_mr}<&-
 }
@@ -1119,6 +1144,58 @@ gitlab_read_threads() {
     local var_name=$1
     IFS= read -r -d '' -u "$git_mr_fd_th" "$var_name"
     exec {git_mr_fd_th}<&-
+}
+
+# Finds the open merge request of a branch and stores it in the variable named $1.
+# With a cached iid, merge request (and approvals & threads, unless "mr-only")
+# start loading right away, saving the search round trip.
+# A stale cached iid (merged, closed, other branch...) falls back to the search.
+gitlab_find_merge_request() {
+    local var_name=$1
+    local source_branch=$2
+    local mr_only=$3
+
+    # Drop leftovers from a previous search, so loads below really fetch
+    _gitlab_preloaded_mr=
+    _gitlab_preloaded_approvals=
+    _gitlab_preloaded_threads=
+
+    local cached_iid; cached_iid=$(gitlab_cached_mr_iid "$source_branch")
+    local project_url
+
+    if [[ -n $cached_iid ]] && project_url=$(gitlab_project_url 2>/dev/null); then
+        local cached_url="https://${GITLAB_DOMAIN}/${project_url}/-/merge_requests/${cached_iid}"
+
+        gitlab_load_mr "$cached_iid" "$project_url" 2>/dev/null
+        if [[ -z $mr_only ]]; then
+            gitlab_load_approvals "$cached_url"
+            gitlab_load_threads "$cached_url"
+        fi
+
+        local cached_mr; gitlab_read_mr cached_mr
+
+        if echo "$cached_mr" | jq -e --arg branch "$source_branch" \
+                '.state == "opened" and .source_branch == $branch' >/dev/null 2>&1; then
+            _gitlab_preloaded_mr=$cached_mr
+            if [[ -z $mr_only ]]; then
+                _gitlab_preloaded_approvals=1
+                _gitlab_preloaded_threads=1
+            fi
+            printf -v "$var_name" '%s' "$cached_mr"
+            return 0
+        fi
+
+        echo_debug "Cached merge request !${cached_iid} is stale"
+        if [[ -z $mr_only ]]; then
+            # shellcheck disable=SC2034 # Read only to wait for and close preloading
+            local discard
+            gitlab_read_approvals discard
+            gitlab_read_threads discard
+        fi
+    fi
+
+    local result; result=$(gitlab_merge_request_summary "$source_branch") || return $?
+    printf -v "$var_name" '%s' "$result"
 }
 
 ################################################################################
@@ -1992,7 +2069,7 @@ mr_menu_update() {
     local current_branch; current_branch=$(git_current_branch)
 
     # Search existing merge request
-    local mr_summary; mr_summary=$(gitlab_merge_request_summary "$current_branch")
+    local mr_summary; gitlab_find_merge_request mr_summary "$current_branch" mr-only
     if [[ -z $mr_summary ]]; then
         echo_error "Merge request not found"
         echo
@@ -2007,7 +2084,9 @@ mr_menu_update() {
     ')"
 
     # Load existing merge request details
-    local merge_request;  merge_request=$(gitlab_merge_request "$mr_iid")
+    local merge_request
+    gitlab_load_mr "$mr_iid"
+    gitlab_read_mr merge_request
 
     local mr_title mr_description
     eval "$(echo "$merge_request" | jq -r '
@@ -2437,7 +2516,7 @@ mr_status() {
     local source_branch=${1:-$(git_current_branch)}
 
     # Search existing merge request
-    local mr_summary; mr_summary=$(gitlab_merge_request_summary "$source_branch") || _gitlab_error=$?
+    local mr_summary; gitlab_find_merge_request mr_summary "$source_branch" || _gitlab_error=$?
 
     if [[ -z $_gitlab_error && -z $mr_summary ]]; then
         _gitlab_error=0
@@ -2466,7 +2545,7 @@ mr_update() {
     git_check_branches "$source_branch" "$target_branch" "$default_branch"
 
     # Search existing merge request
-    local mr_summary; mr_summary=$(gitlab_merge_request_summary "$source_branch")
+    local mr_summary; gitlab_find_merge_request mr_summary "$source_branch"
     if [[ -z $mr_summary ]]; then
         echo_error "Merge request not found"
         mr_print "$source_branch" "$target_branch"
@@ -2782,7 +2861,7 @@ mr_rebase() {
     local source_branch=${1:-$(git_current_branch)}
 
     # Search existing merge request
-    local mr_summary; mr_summary=$(gitlab_merge_request_summary "$source_branch")
+    local mr_summary; gitlab_find_merge_request mr_summary "$source_branch"
     if [[ -z $mr_summary ]]; then
         echo_error "Merge request not found"
         mr_print "$source_branch"
@@ -2796,7 +2875,9 @@ mr_rebase() {
         "mr_title="  + (.title         | @sh)
     ')"
 
-    local merge_request; merge_request=$(gitlab_merge_request "$mr_iid")
+    local merge_request
+    gitlab_load_mr "$mr_iid"
+    gitlab_read_mr merge_request
 
     echo
     mr_status_block "$mr_summary" "$merge_request" "" "" "$mr_iid" "$mr_url" "$mr_title"
@@ -2922,7 +3003,7 @@ mr_merge() {
     local source_branch=${1:-$(git_current_branch)}
 
     # Search existing merge request
-    local mr_summary; mr_summary=$(gitlab_merge_request_summary "$source_branch")
+    local mr_summary; gitlab_find_merge_request mr_summary "$source_branch"
     if [[ -z $mr_summary ]]; then
         echo_error "Merge request not found"
         mr_print "$source_branch"
@@ -3088,7 +3169,7 @@ mr_transition() {
 
     local issue_code=${GIT_MR_CODE:-$(guess_issue_code "$source_branch")}
 
-    local mr_summary; mr_summary=$(gitlab_merge_request_summary "$source_branch")
+    local mr_summary; gitlab_find_merge_request mr_summary "$source_branch"
     if [[ -z $mr_summary ]]; then
         echo_error "Merge request not found"
         mr_print "$source_branch"
@@ -3390,6 +3471,9 @@ _git_mr_commit_href="\[${_git_mr_commit_ref}\]\(http[^)]+\)"
 _git_mr_commit_regex="^${_git_mr_commit_prefix}(${_git_mr_commit_ref}|${_git_mr_commit_href})\s"
 
 _gitlab_error=
+_gitlab_preloaded_mr=
+_gitlab_preloaded_approvals=
+_gitlab_preloaded_threads=
 
 # Custom file descriptors
 git_mr_fd_mr=${GIT_MR_FD_MR=}

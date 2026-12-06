@@ -1981,6 +1981,44 @@ End"
     git config --unset branch.feature/AB-123-test-feature.mr-iid
 }
 
+@test "Loads merge request from cached iid without searching" {
+    load "test_helper/gitlab-mock-cache.bash"
+
+    GIT_MR_CACHE=1
+    git config branch.feature/AB-123-test-feature.mr-iid 1
+
+    run mr_status
+    assert_success
+
+    run cat "$git_mr_mock_requests"
+    refute_line --partial "merge_requests?state=opened"
+    assert_line "projects/my%2Fproject/merge_requests/1"
+    assert_line "projects/my%2Fproject/merge_requests/1/approvals"
+    assert_line "projects/my%2Fproject/merge_requests/1/discussions?per_page=100&page=1"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
+}
+
+@test "Searches merge request when cached iid is stale" {
+    load "test_helper/gitlab-mock-cache.bash"
+
+    GIT_MR_CACHE=1
+    git config branch.feature/AB-123-test-feature.mr-iid 9 # merged
+
+    run mr_status
+    assert_success
+
+    run cat "$git_mr_mock_requests"
+    assert_line "projects/my%2Fproject/merge_requests/9"
+    assert_line "projects/my%2Fproject/merge_requests?state=opened&view=simple&source_branch=feature/AB-123-test-feature"
+    assert_line "projects/my%2Fproject/merge_requests/1/approvals"
+
+    run git config --get branch.feature/AB-123-test-feature.mr-iid
+    assert_output "1"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
+}
+
 ################################################################################
 # Open
 
