@@ -16,7 +16,7 @@ setup_file() {
             JIRA_IP_ID       JIRA_CR_ID       JIRA_QA_ID       JIRA_OK_ID \
           GITLAB_PROJECTS_LIMIT_MEMBER \
           GIT_MR_EXTENDED GIT_MR_REQUIRED_UPVOTES GIT_MR_TIMEOUT \
-          GIT_MR_AUTOFETCH GIT_MR_AUTOFETCH_INTERVAL
+          GIT_MR_AUTOFETCH GIT_MR_AUTOFETCH_INTERVAL GIT_MR_CACHE
 
     export GIT_MR_NO_COLORS=1
     export GIT_MR_NO_TERMINAL_LINK=1
@@ -1956,6 +1956,155 @@ End"
     # Reset repo for next tests
     git reset --hard "$c3sha"
     git-push gitlab feature/AB-123-test-feature --force
+}
+
+################################################################################
+# Merge request cache
+
+@test "Caches merge request iid of branch" {
+    load "test_helper/gitlab-mock-cache.bash"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid || true
+
+    GIT_MR_CACHE=0
+    run gitlab_merge_request_summary "feature/AB-123-test-feature"
+    assert_success
+    run git config --get branch.feature/AB-123-test-feature.mr-iid
+    assert_output ""
+
+    GIT_MR_CACHE=1
+    run gitlab_merge_request_summary "feature/AB-123-test-feature"
+    assert_success
+    run git config --get branch.feature/AB-123-test-feature.mr-iid
+    assert_output "1"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
+}
+
+@test "Loads merge request from cached iid without searching" {
+    load "test_helper/gitlab-mock-cache.bash"
+
+    GIT_MR_CACHE=1
+    git config branch.feature/AB-123-test-feature.mr-iid 1
+
+    run mr_status
+    assert_success
+
+    run cat "$git_mr_mock_requests"
+    refute_line --partial "merge_requests?state=opened"
+    assert_line "projects/my%2Fproject/merge_requests/1"
+    assert_line "projects/my%2Fproject/merge_requests/1/approvals"
+    assert_line "projects/my%2Fproject/merge_requests/1/discussions?per_page=100&page=1"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
+}
+
+@test "Default print loads merge request from cached iid without searching" {
+    load "test_helper/gitlab-mock-cache.bash"
+
+    GIT_MR_CACHE=1
+    git config branch.feature/AB-123-test-feature.mr-iid 1
+
+    run mr_print
+    assert_success
+
+    run cat "$git_mr_mock_requests"
+    refute_line --partial "merge_requests?state=opened"
+    assert_line "projects/my%2Fproject/merge_requests/1"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
+}
+
+@test "Open loads merge request from cached iid without searching" {
+    load "test_helper/gitlab-mock-cache.bash"
+    open_in_browser() { echo "[mock] open $1"; }
+
+    GIT_MR_CACHE=1
+    git config branch.feature/AB-123-test-feature.mr-iid 1
+
+    run mr_open
+    assert_success
+    assert_output --partial "[mock] open https://gitlab.example.net/my/project/-/merge_requests/1"
+    assert_equal "$(grep -c '^\[mock\] open' <<< "$output")" 1
+
+    run cat "$git_mr_mock_requests"
+    refute_line --partial "merge_requests?state=opened"
+    assert_line "projects/my%2Fproject/merge_requests/1"
+    assert_line "projects/my%2Fproject/merge_requests/1/approvals"
+
+    GIT_MR_OPEN_SILENT=1
+    : > "$git_mr_mock_requests"
+    run mr_open
+    assert_success
+
+    run cat "$git_mr_mock_requests"
+    assert_line "projects/my%2Fproject/merge_requests/1"
+    refute_line --partial "approvals"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
+}
+
+@test "Open opens the found merge request when cached iid is stale" {
+    load "test_helper/gitlab-mock-cache.bash"
+    open_in_browser() { echo "[mock] open $1"; }
+
+    GIT_MR_CACHE=1 GIT_MR_OPEN_SILENT=1
+    git config branch.feature/AB-123-test-feature.mr-iid 9 # merged
+
+    run mr_open
+    assert_success
+    assert_line "[mock] open https://gitlab.example.net/my/project/-/merge_requests/9"
+    assert_line "[mock] open https://gitlab.example.net/my/project/-/merge_requests/1"
+    assert_output --partial "stale"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
+}
+
+@test "Open does not open creation form when cached merge request is not open anymore" {
+    load "test_helper/gitlab-mock-cache.bash"
+    open_in_browser() { echo "[mock] open $1"; }
+    mr_description() { echo "[mock] description"; }
+    gitlab_new_merge_request_url() { echo "https://${GITLAB_DOMAIN}/my/project/-/merge_requests/new"; }
+
+    GIT_MR_CACHE=1 GIT_MR_OPEN_SILENT=1
+    git_mr_mock_no_open_mr=1
+    git config branch.feature/AB-123-test-feature.mr-iid 9 # merged
+
+    run mr_open
+    assert_success
+    assert_line "[mock] open https://gitlab.example.net/my/project/-/merge_requests/9"
+    assert_equal "$(grep -c '^\[mock\] open' <<< "$output")" 1
+    assert_line "Cached merge request !9 is not open anymore."
+    assert_line 'Run `git mr open` again to open a new merge request.'
+
+    run git config --get branch.feature/AB-123-test-feature.mr-iid
+    assert_output ""
+
+    # Opening again shows the creation form
+    run mr_open
+    assert_success
+    assert_output --partial "[mock] open https://gitlab.example.net/my/project/-/merge_requests/new"
+    refute_output --partial "not open anymore"
+}
+
+@test "Searches merge request when cached iid is stale" {
+    load "test_helper/gitlab-mock-cache.bash"
+
+    GIT_MR_CACHE=1
+    git config branch.feature/AB-123-test-feature.mr-iid 9 # merged
+
+    run mr_status
+    assert_success
+
+    run cat "$git_mr_mock_requests"
+    assert_line "projects/my%2Fproject/merge_requests/9"
+    assert_line "projects/my%2Fproject/merge_requests?state=opened&view=simple&source_branch=feature/AB-123-test-feature"
+    assert_line "projects/my%2Fproject/merge_requests/1/approvals"
+
+    run git config --get branch.feature/AB-123-test-feature.mr-iid
+    assert_output "1"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
 }
 
 ################################################################################

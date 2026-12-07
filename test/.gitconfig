@@ -41,3 +41,5 @@
 
     git-mr-autofetch = false
     git-mr-autofetch-interval = 1
+
+    git-mr-cache = 0

@@ -245,6 +245,9 @@ git config --global mr.jira-ok-id "xx"
 # git config --global mr.git-mr-autofetch true
 # Auto-fetch interval (in minutes)
 # git config --global mr.git-mr-autofetch-interval 5
+
+# Remember each branch's merge request (in `branch.<name>.mr-iid`) to save a request (defaults to 1)
+# git config --global mr.git-mr-cache 1
 ```
 
 **Tip:**  
@@ -307,6 +310,9 @@ export JIRA_OK_ID="xx"
 #GIT_MR_AUTOFETCH=true
 # Auto-fetch interval (in minutes)
 #GIT_MR_AUTOFETCH_INTERVAL=5
+
+# Remember each branch's merge request (in `branch.<name>.mr-iid`) to save a request (defaults to 1)
+#export GIT_MR_CACHE=1
 ```
 
 Environment-only configuration:
