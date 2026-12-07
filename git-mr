@@ -2461,22 +2461,47 @@ EOF
 }
 
 mr_open() {
+    gitlab_check_env
+
     local source_branch=${1:-$(git_current_branch)}
     local target_branch=${2:-${GIT_MR_TARGET:-$(git_base_branch "$source_branch")}}
 
     local issue_code=${GIT_MR_CODE:-$(guess_issue_code "$source_branch")}
     [[ -n $issue_code ]] || git_mr_unguessable_issue_code=1
 
-    local mr_summary; mr_summary=$(gitlab_merge_request_summary "$source_branch")
+    # With a cached iid, open its url right away; staleness is checked below
+    local opened_iid
+    local cached_iid; cached_iid=$(gitlab_cached_mr_iid "$source_branch")
+    local cached_project_url
+    if [[ -n $cached_iid ]] && cached_project_url=$(gitlab_project_url 2>/dev/null); then
+        open_in_browser "https://${GITLAB_DOMAIN}/${cached_project_url}/-/merge_requests/${cached_iid}"
+        opened_iid=$cached_iid
+    fi
+
+    # The status block (skipped with --silent) is the only user of approvals & threads
+    local mr_only; [[ $GIT_MR_OPEN_SILENT -eq 1 ]] && mr_only=mr-only
+    local mr_summary; gitlab_find_merge_request mr_summary "$source_branch" "$mr_only"
 
     if [[ -n $mr_summary ]]; then
-        local mr_url; mr_url=$(gitlab_extract_url "$mr_summary")
-        open_in_browser "$mr_url"
+        local mr_iid mr_url
+        eval "$(echo "$mr_summary" | jq -r '
+            "mr_iid=" + (.iid     | @sh) + ";\n" +
+            "mr_url=" + (.web_url | @sh) + ";\n"
+        ')"
+        if [[ $mr_iid != "$opened_iid" ]]; then
+            [[ -z $opened_iid ]] || echo_error "Cached merge request !${opened_iid} is stale, opening !${mr_iid}"
+            open_in_browser "$mr_url"
+        fi
 
         # Print merge request status summary
         if [[ $GIT_MR_OPEN_SILENT -ne 1 ]]; then
             mr_status_block "$mr_summary"
         fi
+    elif [[ -n $opened_iid ]]; then
+        # The stale cached merge request was opened (probably merged or closed): no new one unless asked.
+        # The search removed the cached iid, so opening again shows the creation form.
+        echo_error "Cached merge request !${opened_iid} is not open anymore."
+        echo_error "Run \`git mr open\` again to open a new merge request."
     else
         local description
         if [[ -n $target_branch ]]; then

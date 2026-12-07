@@ -2,6 +2,8 @@
 # Requested URLs are logged to a file: `run` executes in a subshell
 git_mr_mock_requests="${BATS_TEST_TMPDIR}/gitlab-requests.log"
 
+git_mr_mock_no_open_mr= # set to make the search find no open merge request
+
 gitlab_mock_mr() {
     local iid=$1
     local state=$2
@@ -20,7 +22,11 @@ gitlab_request() {
 
     case "$1" in
         "projects/my%2Fproject/merge_requests?state=opened&view=simple&source_branch=feature/AB-123-test-feature")
-            echo "[$(gitlab_mock_mr 1 opened)]"
+            if [[ -n $git_mr_mock_no_open_mr ]]; then
+                echo '[]'
+            else
+                echo "[$(gitlab_mock_mr 1 opened)]"
+            fi
             ;;
 
         "projects/my%2Fproject/merge_requests/1")
