@@ -1166,7 +1166,12 @@ gitlab_find_merge_request() {
     if [[ -n $cached_iid ]] && project_url=$(gitlab_project_url 2>/dev/null); then
         local cached_url="https://${GITLAB_DOMAIN}/${project_url}/-/merge_requests/${cached_iid}"
 
-        gitlab_load_mr "$cached_iid" "$project_url" 2>/dev/null
+        # Silence errors of a stale cached iid (404), but keep verbose request logs
+        if [[ $GIT_MR_VERBOSE -eq 1 ]]; then
+            gitlab_load_mr "$cached_iid" "$project_url"
+        else
+            gitlab_load_mr "$cached_iid" "$project_url" 2>/dev/null
+        fi
         if [[ -z $mr_only ]]; then
             gitlab_load_approvals "$cached_url"
             gitlab_load_threads "$cached_url"
