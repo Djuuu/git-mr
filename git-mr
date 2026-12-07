@@ -2434,7 +2434,7 @@ EOF
 
     local mr_summary
     if [[ -z $_gitlab_error ]]; then
-        mr_summary=$(gitlab_merge_request_summary "$source_branch") || _gitlab_error=$?
+        gitlab_find_merge_request mr_summary "$source_branch" || _gitlab_error=$?
     fi
     if [[ $_gitlab_error -gt 0 ]]; then
         echo

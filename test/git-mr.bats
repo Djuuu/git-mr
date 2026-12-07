@@ -1999,6 +1999,22 @@ End"
     git config --unset branch.feature/AB-123-test-feature.mr-iid
 }
 
+@test "Default print loads merge request from cached iid without searching" {
+    load "test_helper/gitlab-mock-cache.bash"
+
+    GIT_MR_CACHE=1
+    git config branch.feature/AB-123-test-feature.mr-iid 1
+
+    run mr_print
+    assert_success
+
+    run cat "$git_mr_mock_requests"
+    refute_line --partial "merge_requests?state=opened"
+    assert_line "projects/my%2Fproject/merge_requests/1"
+
+    git config --unset branch.feature/AB-123-test-feature.mr-iid
+}
+
 @test "Searches merge request when cached iid is stale" {
     load "test_helper/gitlab-mock-cache.bash"
 
