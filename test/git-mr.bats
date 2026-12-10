@@ -83,6 +83,23 @@ setup_file() {
     git tag feature-tag # tag should not be considered as base
     git commit --allow-empty -m "Feature test - 3" -m "This is my third commit" -m "With an extended description"
 
+    git switch -c release/1.0 main
+        git switch -c feature/rel-one main
+        git commit --allow-empty -m "Rel one - 1"
+        git switch release/1.0
+    git merge --no-ff --no-edit feature/rel-one
+    git commit --allow-empty -m "Release chore" -m "With an extended description"
+        git switch -c feature/rel-two main
+        git commit --allow-empty -m "Rel two - 1"
+        git switch release/1.0
+    git merge --no-ff -m "Merge branch 'feature/rel-two' into 'main'" -m "Rel two title" -m "See merge request my/project!42" feature/rel-two
+        git switch -c feature/rel-three main
+        git commit --allow-empty -m "Rel three - 1"
+        git switch release/1.0
+    git merge --no-ff --no-edit feature/rel-three
+    git commit --allow-empty -m "1.0 ChangeLog"
+    git push -u gitlab release/1.0
+
     git remote set-url --push gitlab "git@${GITLAB_DOMAIN}:my/project.git"
 
     cd ..
@@ -1962,6 +1979,55 @@ End"
     # Reset repo for next tests
     git reset --hard "$c3sha"
     git-push gitlab feature/AB-123-test-feature --force
+}
+
+################################################################################
+# Release Merge requests
+
+@test "Uses default branch as release branch base" {
+    git switch release/1.0
+
+    run git-mr base
+    refute_output "main"
+
+    run git-mr --release base
+    assert_output "main"
+}
+
+@test "Generates release MR description from merged merge requests" {
+    load "test_helper/gitlab-mock-release.bash"
+    git switch release/1.0
+
+    GIT_MR_RELEASE=1
+    run mr_description
+    assert_output "$(cat <<- EOF
+		No merge request found for branch 'feature/rel-three'
+		# Release/1.0
+
+
+		## Merge Requests
+
+		* **[Rel one title](https://gitlab.example.net/my/project/-/merge_requests/12)**..
+		* **[Rel two title](https://gitlab.example.net/my/project/-/merge_requests/42)**..
+		* **Feature/Rel three**..
+
+		## Other commits
+
+		* **$(short_sha "Release chore") Release chore**..
+		* **$(short_sha "1.0 ChangeLog") 1.0 ChangeLog**..
+		EOF
+    )"
+
+    GIT_MR_EXTENDED=1
+    run mr_description
+    assert_output --partial "$(cat <<- EOF
+		## Other commits
+
+		* **$(short_sha "Release chore") Release chore**..
+		  With an extended description..
+		* **$(short_sha "1.0 ChangeLog") 1.0 ChangeLog**..
+		EOF
+    )"
 }
 
 ################################################################################

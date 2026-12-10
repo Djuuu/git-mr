@@ -82,6 +82,10 @@ Prepares a merge request description, with link to Jira ticket and current branc
   Disable terminal hyperlinks and show merge request URL in `mr status` and `mr menu status`.
 * `--no-commits`  
   Do not display the list of commits in the merge request description.
+* `--release`  
+  Release branch description (for `git mr [open]`): list merged merge requests instead of commits.  
+  Merge requests are identified from first-parent merge commits (`Merge branch '...'`, `See merge request ...!NN`),
+  other commits are listed in an "Other commits" section.
 * `-y`, `--yes`  
   Bypass confirmation prompts (always answer "yes").
 * `-v`, `--verbose`  

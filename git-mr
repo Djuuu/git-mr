@@ -19,6 +19,13 @@ git_base_branch() {
     [[ $branch != "$default_branch" ]] || exit "$ERR_GIT" # On default branch
     git_branch_exists "$branch"        || exit "$ERR_GIT" # Branch does not exist
 
+    # Release branches contain merged branches: nearest branch in history would be the last merged one
+    if [[ $GIT_MR_RELEASE -eq 1 ]]; then
+        echo_debug "Base branch: $default_branch"
+        echo "$default_branch"
+        return 0
+    fi
+
     # Nearest branch in commit history
     local base_branch
     local refs_logs; refs_logs=$(git log --oneline --decorate "${branch}" \
@@ -127,7 +134,7 @@ git_commits() {
     local source_branch=${1:-$(git_current_branch)}
     local target_branch=${2:-${GIT_MR_TARGET:-$(git_base_branch "$source_branch")}}
 
-    git log --oneline --reverse --topo-order --no-decorate "${target_branch}..${source_branch}"
+    git log --oneline --reverse --topo-order --no-decorate "${@:3}" "${target_branch}..${source_branch}"
 }
 
 git_commits_hybrid() {
@@ -148,7 +155,7 @@ git_commits_extended() {
 
     local format="${prefix}%h %s${suffix}%n%b${end}"
 
-    git log --reverse --topo-order --no-decorate --format="${format}" "${target_branch}".."${source_branch}" |
+    git log --reverse --topo-order --no-decorate --format="${format}" "${@:3}" "${target_branch}".."${source_branch}" |
         grep -v "^${end}" | # remove trailing blank line
         sed -r "s/${end}$//g" # remove trailing body end for bodies without trailing blank line
 }
@@ -1210,7 +1217,14 @@ gitlab_find_merge_request() {
 
 guess_issue_code() {
     [[ -z $git_mr_unguessable_issue_code ]] || return
-    [[ -n $JIRA_CODE_PATTERN ]] || { echo_error "JIRA_CODE_PATTERN not set - unable to guess issue code"; return "$ERR_MR_ENV"; }
+
+    # Release branches are not expected to be named after an issue
+    local warn=1; [[ $GIT_MR_RELEASE -eq 1 ]] && warn=
+
+    if [[ -z $JIRA_CODE_PATTERN ]]; then
+        [[ -n $warn ]] && echo_error "JIRA_CODE_PATTERN not set - unable to guess issue code"
+        return "$ERR_MR_ENV"
+    fi
 
     local branch=${1:-$(git_current_branch)}
 
@@ -1219,7 +1233,7 @@ guess_issue_code() {
         tail -n1)
 
     if [[ -z $issue_code ]]; then
-        echo_error "Unable to guess issue code"
+        [[ -n $warn ]] && echo_error "Unable to guess issue code"
         return 1
     fi
 
@@ -1268,9 +1282,9 @@ mr_commit_list() {
     local target_branch=${2:-${GIT_MR_TARGET:-$(git_base_branch "$source_branch")}}
 
     if [[ $GIT_MR_EXTENDED -eq 1 ]]; then
-        markdown_indent_list_items "$(git_commits_extended "$source_branch" "$target_branch")"
+        markdown_indent_list_items "$(git_commits_extended "$source_branch" "$target_branch" "${@:3}")"
     else
-        markdown_list "$(git_commits "$source_branch" "$target_branch")"
+        markdown_list "$(git_commits "$source_branch" "$target_branch" "${@:3}")"
     fi
 }
 
@@ -1281,7 +1295,9 @@ mr_description() {
 
     local title; title=$(mr_title "$source_branch" "$issue_code")
 
-    if [[ "${GIT_MR_NO_COMMITS}" == "1" ]]; then
+    if [[ $GIT_MR_RELEASE -eq 1 ]]; then
+        printf '%s\n\n\n%s\n\n' "$(markdown_title "$title")" "$(mr_release_sections "$source_branch" "$target_branch")"
+    elif [[ $GIT_MR_NO_COMMITS -eq 1 ]]; then
         mr_print_description "$title"
     else
         mr_print_description "$title" "$(mr_commit_list "$source_branch" "$target_branch")"
@@ -1922,6 +1938,73 @@ mr_update_confirm_description() {
 
     if [[ $should_update_description -eq 1 ]]; then
         mr_update_data=$(jq_build "description" "$new_description" "$mr_update_data") || exit "$ERR_MR"
+    fi
+}
+
+
+################################################################################
+# Release merge request functions
+
+mr_release_merge_request() {
+    local subject=$1
+    local body=$2
+    local project_url=$3
+
+    local merge_request_reference_regex='See merge request ([^[:space:]]*)!([0-9]+)'
+    if [[ $body =~ $merge_request_reference_regex ]]; then
+        local reference_project=${BASH_REMATCH[1]}
+        local reference_iid=${BASH_REMATCH[2]}
+        if [[ -z $reference_project || $reference_project == "$project_url" ]]; then
+            gitlab_merge_request "$reference_iid" "$project_url" && return 0
+        fi
+    fi
+
+    local merge_branch_regex="^Merge branch '([^']+)'"
+    [[ $subject =~ $merge_branch_regex ]] || return "$ERR_GITLAB"
+    local source_branch=${BASH_REMATCH[1]}
+
+    local result
+    result=$(gitlab_project_request "$project_url" \
+        "merge_requests?state=all&view=simple&source_branch=$(urlencode "$source_branch")&order_by=created_at&sort=desc") || return $?
+
+    # Most recent merge request, preferring non-closed ones
+    echo "$result" | jq -e '(map(select(.state != "closed")) + .)[0] // empty'
+}
+
+mr_release_merge_request_list() {
+    local source_branch=${1:-$(git_current_branch)}
+    local target_branch=${2:-${GIT_MR_TARGET:-$(git_base_branch "$source_branch")}}
+
+    local project_url; project_url=$(gitlab_project_url) || exit $?
+
+    local merge_branch_regex="^Merge branch '([^']+)'"
+
+    local subject body merge_request
+    while IFS= read -r -d '' subject && IFS= read -r -d '' body; do
+        if merge_request=$(mr_release_merge_request "$subject" "$body" "$project_url"); then
+            markdown_link "$(gitlab_extract_title "$merge_request")" "$(gitlab_extract_url "$merge_request")"
+        elif [[ $subject =~ $merge_branch_regex ]]; then
+            echo_error "No merge request found for branch '${BASH_REMATCH[1]}'"
+            git_titlize_branch "${BASH_REMATCH[1]}"
+        else
+            echo_error "No merge request found for merge: ${subject}"
+            echo "${subject}"
+        fi
+    done < <(git log --first-parent --merges --reverse -z --format='%s%x00%b' "${target_branch}..${source_branch}")
+}
+
+mr_release_sections() {
+    local source_branch=${1:-$(git_current_branch)}
+    local target_branch=${2:-${GIT_MR_TARGET:-$(git_base_branch "$source_branch")}}
+
+    local merge_requests
+    merge_requests=$(markdown_list "$(mr_release_merge_request_list "$source_branch" "$target_branch")")
+    printf '## Merge Requests\n\n%s\n' "$merge_requests"
+
+    local other_commits
+    other_commits=$(mr_commit_list "$source_branch" "$target_branch" --first-parent --no-merges)
+    if [[ -n $other_commits ]]; then
+        printf '\n## Other commits\n\n%s\n' "$other_commits"
     fi
 }
 
@@ -3374,6 +3457,11 @@ ${b}OPTIONS${r}
        --no-links
            Disable terminal hyperlinks and show merge request URL in \`mr status\` and \`mr menu status\`.
 
+       --release
+           Release branch description (for \`git mr [open]\`): list merged merge requests instead of commits.
+           Merge requests are identified from first-parent merge commits ("Merge branch '...'", "See merge request ...!NN"),
+           other commits are listed in an "Other commits" section.
+
        -y, --yes
            Bypass confirmation prompts ("yes").
 
@@ -3616,6 +3704,7 @@ while [[ $# -gt 0 ]]; do
         -y|--yes)     GIT_MR_YES=1 ;;
         -v|--verbose) GIT_MR_VERBOSE=1 ;;
         --no-commits) GIT_MR_NO_COMMITS=1 ;;
+        --release)    GIT_MR_RELEASE=1 ;;
 
         # mr open
         --silent) GIT_MR_OPEN_SILENT=1 ;;
@@ -3623,7 +3712,7 @@ while [[ $# -gt 0 ]]; do
         # mr update
         -n|--new-section) GIT_MR_UPDATE_NEW_SECTION=1
             case "$2" in
-                -c|--code | -t|--target | -e|--extended | -s|--short | --no-color|--no-links | -y|--yes | -v|--verbose | -r|--replace-commits | -f|--force | --without-pipeline | --async | --silent | -h) ;;
+                -c|--code | -t|--target | -e|--extended | -s|--short | --no-color|--no-links | --release | -y|--yes | -v|--verbose | -r|--replace-commits | -f|--force | --without-pipeline | --async | --silent | -h) ;;
                 *) GIT_MR_UPDATE_NEW_SECTION_NAME="$2"; shift ;;
             esac ;;
         -r|--replace-commits) GIT_MR_REPLACE_COMMITS=1 ;;
