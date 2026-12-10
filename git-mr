@@ -2008,6 +2008,58 @@ mr_release_sections() {
     fi
 }
 
+mr_update_release_description() {
+    local source_branch=$1
+    local target_branch=$2
+    local mr_title=$3
+    local mr_url=$4
+    local mr_description=$5
+
+    local sections; sections=$(mr_release_sections "$source_branch" "$target_branch")
+    local new_description; new_description=$(mr_release_description_replace "$mr_description" "$sections")
+
+    echo
+    mr_print_title "$mr_title" "$mr_url"
+    echo
+    echo "$new_description"
+    echo
+    echo "--------------------------------------------------------------------------------"
+    echo
+
+    if [[ $new_description != "$(printf '%s' "$mr_description")" ]]; then
+        mr_update_confirm_description "$source_branch" "$new_description"
+    fi
+}
+
+# Replace release sections in description (or append them when missing)
+# Like the commit list, a section ends at the first line which is not a list item, indented or blank
+mr_release_description_replace() {
+    local mr_description=$1
+    local sections=$2
+
+    local section_content_regex='^(\* |  |$)'
+
+    local line content in_section inserted
+    while IFS= read -r line; do
+        content=${line%$'\r'}
+        if [[ $content == "## Merge Requests" || $content == "## Other commits" ]]; then
+            in_section=1
+            if [[ -z $inserted ]]; then
+                printf '%s\n\n' "$sections"
+                inserted=1
+            fi
+            continue
+        fi
+
+        [[ -n $in_section && $content =~ $section_content_regex ]] && continue
+        in_section=
+
+        echo "$line"
+    done <<< "$mr_description"
+
+    [[ -n $inserted ]] || printf '\n%s\n' "$sections"
+}
+
 
 ################################################################################
 # Merge request labels utility functions
@@ -2915,7 +2967,11 @@ mr_update() {
 
     # Propose description update (sets mr_update_data & update_prompt)
     local mr_update_data='{}' update_prompt
-    mr_update_commits_description "$source_branch" "$target_branch" "$mr_title" "$mr_url" "$mr_description"
+    if [[ $GIT_MR_RELEASE -eq 1 ]]; then
+        mr_update_release_description "$source_branch" "$target_branch" "$mr_title" "$mr_url" "$mr_description"
+    else
+        mr_update_commits_description "$source_branch" "$target_branch" "$mr_title" "$mr_url" "$mr_description"
+    fi
 
     # Read existing merge request details
     local merge_request
@@ -3458,9 +3514,10 @@ ${b}OPTIONS${r}
            Disable terminal hyperlinks and show merge request URL in \`mr status\` and \`mr menu status\`.
 
        --release
-           Release branch description (for \`git mr [open]\`): list merged merge requests instead of commits.
+           Release branch description (for \`git mr [open|update]\`): list merged merge requests instead of commits.
            Merge requests are identified from first-parent merge commits ("Merge branch '...'", "See merge request ...!NN"),
            other commits are listed in an "Other commits" section.
+           With \`git mr update\`, both sections are regenerated.
 
        -y, --yes
            Bypass confirmation prompts ("yes").

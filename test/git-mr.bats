@@ -2030,6 +2030,150 @@ End"
     )"
 }
 
+@test "Replaces release sections in MR description" {
+    local description; description="$(cat <<- EOF
+		# Title
+
+		Intro
+
+		## Merge Requests
+
+		* **old MR**..
+
+		## Other commits
+
+		* **old commit**..
+		  with extended description..
+
+		General notes, keep me.
+		EOF
+    )"
+    local sections; sections="$(cat <<- EOF
+		## Merge Requests
+
+		* **new MR**..
+
+		## Other commits
+
+		* **new commit**..
+		  with better description..
+		EOF
+    )"
+
+    run mr_release_description_replace "$description" "$sections"
+    assert_output "$(cat <<- EOF
+		# Title
+
+		Intro
+
+		## Merge Requests
+
+		* **new MR**..
+
+		## Other commits
+
+		* **new commit**..
+		  with better description..
+
+		General notes, keep me.
+		EOF
+    )"
+
+    description="$(cat <<- EOF
+		# Title
+
+		## Other commits
+
+		* **old commit**..
+		  with extended description..
+
+		## Merge Requests
+
+		* **old MR**..
+		  with some context..
+
+		General notes, keep me.
+		EOF
+    )"
+    run mr_release_description_replace "$description" "$sections"
+    assert_output "$(cat <<- EOF
+		# Title
+
+		## Merge Requests
+
+		* **new MR**..
+
+		## Other commits
+
+		* **new commit**..
+		  with better description..
+
+		General notes, keep me.
+		EOF
+    )"
+
+    description="$(cat <<- EOF
+		# Title
+
+		Intro
+		EOF
+    )"
+    run mr_release_description_replace "$description" "$sections"
+    assert_output "$(cat <<- EOF
+		# Title
+
+		Intro
+
+		## Merge Requests
+
+		* **new MR**..
+
+		## Other commits
+
+		* **new commit**..
+		  with better description..
+		EOF
+    )"
+}
+
+@test "Updates release MR description" {
+    load "test_helper/gitlab-mock-release.bash"
+    git switch release/1.0
+
+    GIT_MR_RELEASE=1
+    GIT_MR_YES=1
+    gitlab_merge_request_update() {
+        echo "$2" > release-update.json
+        echo '{}'
+    }
+
+    run mr_update
+    assert_success
+    assert_output --partial "$(cat <<- EOF
+		Release notes.
+
+		## Merge Requests
+
+		* **[Rel one title](https://gitlab.example.net/my/project/-/merge_requests/12)**..
+		* **[Rel two title](https://gitlab.example.net/my/project/-/merge_requests/42)**..
+		* **Feature/Rel three**..
+
+		## Other commits
+
+		* **$(short_sha "Release chore") Release chore**..
+		* **$(short_sha "1.0 ChangeLog") 1.0 ChangeLog**..
+
+		General notes, keep me.
+		EOF
+    )"
+    assert_output --partial "Do you want to update the merge request description? -> yes"
+
+    run jq -r '.description' release-update.json
+    assert_output --partial "* **[Rel two title](https://gitlab.example.net/my/project/-/merge_requests/42)**.."
+    assert_output --partial "General notes, keep me."
+    rm release-update.json
+}
+
 ################################################################################
 # Merge request cache
 

@@ -59,7 +59,5 @@ gitlab_mr_description() {
     echo
     echo "* **[Rel one title](https://gitlab.example.net/my/project/-/merge_requests/12)**.."
     echo
-    echo "## Notes"
-    echo
-    echo "Keep me."
+    echo "General notes, keep me."
 }

@@ -83,9 +83,10 @@ Prepares a merge request description, with link to Jira ticket and current branc
 * `--no-commits`  
   Do not display the list of commits in the merge request description.
 * `--release`  
-  Release branch description (for `git mr [open]`): list merged merge requests instead of commits.  
+  Release branch description (for `git mr [open|update]`): list merged merge requests instead of commits.  
   Merge requests are identified from first-parent merge commits (`Merge branch '...'`, `See merge request ...!NN`),
-  other commits are listed in an "Other commits" section.
+  other commits are listed in an "Other commits" section.  
+  With `git mr update`, both sections are regenerated.
 * `-y`, `--yes`  
   Bypass confirmation prompts (always answer "yes").
 * `-v`, `--verbose`  
