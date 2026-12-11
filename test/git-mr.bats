@@ -16,7 +16,8 @@ setup_file() {
             JIRA_IP_ID       JIRA_CR_ID       JIRA_QA_ID       JIRA_OK_ID \
           GITLAB_PROJECTS_LIMIT_MEMBER \
           GIT_MR_EXTENDED GIT_MR_REQUIRED_UPVOTES GIT_MR_TIMEOUT \
-          GIT_MR_AUTOFETCH GIT_MR_AUTOFETCH_INTERVAL GIT_MR_CACHE
+          GIT_MR_AUTOFETCH GIT_MR_AUTOFETCH_INTERVAL GIT_MR_CACHE \
+          GIT_MR_RELEASE_BRANCH_PATTERN
 
     export GIT_MR_NO_COLORS=1
     export GIT_MR_NO_TERMINAL_LINK=1
@@ -1992,13 +1993,21 @@ End"
 
     run git-mr --release base
     assert_output "main"
+
+    export GIT_MR_RELEASE_BRANCH_PATTERN='^release/'
+    run git-mr base
+    assert_output "main"
+
+    export GIT_MR_RELEASE_BRANCH_PATTERN='^letsgo/'
+    run git-mr base
+    refute_output "main"
 }
 
 @test "Generates release MR description from merged merge requests" {
     load "test_helper/gitlab-mock-release.bash"
     git switch release/1.0
 
-    GIT_MR_RELEASE=1
+    GIT_MR_RELEASE_BRANCH_PATTERN='^release/'
     run mr_description
     assert_output "$(cat <<- EOF
 		No merge request found for branch 'feature/rel-three'

@@ -20,7 +20,7 @@ git_base_branch() {
     git_branch_exists "$branch"        || exit "$ERR_GIT" # Branch does not exist
 
     # Release branches contain merged branches: nearest branch in history would be the last merged one
-    if [[ $GIT_MR_RELEASE -eq 1 ]]; then
+    if mr_is_release "$branch"; then
         echo_debug "Base branch: $default_branch"
         echo "$default_branch"
         return 0
@@ -1218,15 +1218,15 @@ gitlab_find_merge_request() {
 guess_issue_code() {
     [[ -z $git_mr_unguessable_issue_code ]] || return
 
+    local branch=${1:-$(git_current_branch)}
+
     # Release branches are not expected to be named after an issue
-    local warn=1; [[ $GIT_MR_RELEASE -eq 1 ]] && warn=
+    local warn=1; mr_is_release "$branch" && warn=
 
     if [[ -z $JIRA_CODE_PATTERN ]]; then
         [[ -n $warn ]] && echo_error "JIRA_CODE_PATTERN not set - unable to guess issue code"
         return "$ERR_MR_ENV"
     fi
-
-    local branch=${1:-$(git_current_branch)}
 
     local issue_code; issue_code=$(echo "${branch}" |
         grep -Eo "$JIRA_CODE_PATTERN" |
@@ -1295,7 +1295,7 @@ mr_description() {
 
     local title; title=$(mr_title "$source_branch" "$issue_code")
 
-    if [[ $GIT_MR_RELEASE -eq 1 ]]; then
+    if mr_is_release "$source_branch"; then
         printf '%s\n\n\n%s\n\n' "$(markdown_title "$title")" "$(mr_release_sections "$source_branch" "$target_branch")"
     elif [[ $GIT_MR_NO_COMMITS -eq 1 ]]; then
         mr_print_description "$title"
@@ -1944,6 +1944,14 @@ mr_update_confirm_description() {
 
 ################################################################################
 # Release merge request functions
+
+mr_is_release() {
+    local branch=${1:-$(git_current_branch)}
+
+    [[ $GIT_MR_RELEASE -eq 1 ]] && return 0
+
+    [[ -n $GIT_MR_RELEASE_BRANCH_PATTERN && $branch =~ $GIT_MR_RELEASE_BRANCH_PATTERN ]]
+}
 
 mr_release_merge_request() {
     local subject=$1
@@ -2967,7 +2975,7 @@ mr_update() {
 
     # Propose description update (sets mr_update_data & update_prompt)
     local mr_update_data='{}' update_prompt
-    if [[ $GIT_MR_RELEASE -eq 1 ]]; then
+    if mr_is_release "$source_branch"; then
         mr_update_release_description "$source_branch" "$target_branch" "$mr_title" "$mr_url" "$mr_description"
     else
         mr_update_commits_description "$source_branch" "$target_branch" "$mr_title" "$mr_url" "$mr_description"
@@ -3518,6 +3526,7 @@ ${b}OPTIONS${r}
            Merge requests are identified from first-parent merge commits ("Merge branch '...'", "See merge request ...!NN"),
            other commits are listed in an "Other commits" section.
            With \`git mr update\`, both sections are regenerated.
+           Branches matching \`mr.release-branch-pattern\` (GIT_MR_RELEASE_BRANCH_PATTERN) use it without the option.
 
        -y, --yes
            Bypass confirmation prompts ("yes").
@@ -3604,6 +3613,8 @@ EOF
        | mr.git-mr-autofetch-interval                | GIT_MR_AUTOFETCH_INTERVAL             |
        |                                             |                                       |
        | mr.git-mr-cache                             | GIT_MR_CACHE                          |
+       |                                             |                                       |
+       | mr.release-branch-pattern                   | GIT_MR_RELEASE_BRANCH_PATTERN         |
        +---------------------------------------------+---------------------------------------+
 
        To create a Jira API Token, go to: https://id.atlassian.com/manage-profile/security/api-tokens
@@ -3712,6 +3723,7 @@ GIT_MR_TIMEOUT=${GIT_MR_TIMEOUT:-$(git config --get mr.git-mr-timeout || true)}
 GIT_MR_AUTOFETCH=${GIT_MR_AUTOFETCH:-$(git config --get mr.git-mr-autofetch || true)}
 GIT_MR_AUTOFETCH_INTERVAL=${GIT_MR_AUTOFETCH_INTERVAL:-$(git config --get mr.git-mr-autofetch-interval || true)}
 GIT_MR_CACHE=${GIT_MR_CACHE:-$(git config --get mr.git-mr-cache || true)}
+GIT_MR_RELEASE_BRANCH_PATTERN=${GIT_MR_RELEASE_BRANCH_PATTERN:-$(git config --get mr.release-branch-pattern || true)}
 
 # Defaults
 GITLAB_PROJECTS_LIMIT_MEMBER=${GITLAB_PROJECTS_LIMIT_MEMBER:-1}
