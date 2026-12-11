@@ -43,3 +43,5 @@
     git-mr-autofetch-interval = 1
 
     git-mr-cache = 0
+
+    release-branch-pattern =

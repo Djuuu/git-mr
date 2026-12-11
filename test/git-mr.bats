@@ -16,7 +16,8 @@ setup_file() {
             JIRA_IP_ID       JIRA_CR_ID       JIRA_QA_ID       JIRA_OK_ID \
           GITLAB_PROJECTS_LIMIT_MEMBER \
           GIT_MR_EXTENDED GIT_MR_REQUIRED_UPVOTES GIT_MR_TIMEOUT \
-          GIT_MR_AUTOFETCH GIT_MR_AUTOFETCH_INTERVAL GIT_MR_CACHE
+          GIT_MR_AUTOFETCH GIT_MR_AUTOFETCH_INTERVAL GIT_MR_CACHE \
+          GIT_MR_RELEASE_BRANCH_PATTERN
 
     export GIT_MR_NO_COLORS=1
     export GIT_MR_NO_TERMINAL_LINK=1
@@ -82,6 +83,23 @@ setup_file() {
     git commit --allow-empty -m "Feature test - 2" -m "This is my second commit"
     git tag feature-tag # tag should not be considered as base
     git commit --allow-empty -m "Feature test - 3" -m "This is my third commit" -m "With an extended description"
+
+    git switch -c release/1.0 main
+        git switch -c feature/rel-one main
+        git commit --allow-empty -m "Rel one - 1"
+        git switch release/1.0
+    git merge --no-ff --no-edit feature/rel-one
+    git commit --allow-empty -m "Release chore" -m "With an extended description"
+        git switch -c feature/rel-two main
+        git commit --allow-empty -m "Rel two - 1"
+        git switch release/1.0
+    git merge --no-ff -m "Merge branch 'feature/rel-two' into 'main'" -m "Rel two title" -m "See merge request my/project!42" feature/rel-two
+        git switch -c feature/rel-three main
+        git commit --allow-empty -m "Rel three - 1"
+        git switch release/1.0
+    git merge --no-ff --no-edit feature/rel-three
+    git commit --allow-empty -m "1.0 ChangeLog"
+    git push -u gitlab release/1.0
 
     git remote set-url --push gitlab "git@${GITLAB_DOMAIN}:my/project.git"
 
@@ -599,6 +617,9 @@ sha_link() {
 		* **three three three**..
 		EOF
     )"
+
+    run markdown_list ""
+    assert_output ""
 }
 
 @test "Formats markdown list descriptions" {
@@ -618,6 +639,9 @@ sha_link() {
 		  blah..
 		EOF
     )"
+
+    run markdown_indent_list_items ""
+    assert_output ""
 }
 
 ################################################################################
@@ -1956,6 +1980,207 @@ End"
     # Reset repo for next tests
     git reset --hard "$c3sha"
     git-push gitlab feature/AB-123-test-feature --force
+}
+
+################################################################################
+# Release Merge requests
+
+@test "Uses default branch as release branch base" {
+    git switch release/1.0
+
+    run git-mr base
+    refute_output "main"
+
+    run git-mr --release base
+    assert_output "main"
+
+    export GIT_MR_RELEASE_BRANCH_PATTERN='^release/'
+    run git-mr base
+    assert_output "main"
+
+    export GIT_MR_RELEASE_BRANCH_PATTERN='^letsgo/'
+    run git-mr base
+    refute_output "main"
+}
+
+@test "Generates release MR description from merged merge requests" {
+    load "test_helper/gitlab-mock-release.bash"
+    git switch release/1.0
+
+    GIT_MR_RELEASE_BRANCH_PATTERN='^release/'
+    run mr_description
+    assert_output "$(cat <<- EOF
+		No merge request found for branch 'feature/rel-three'
+		# Release/1.0
+
+
+		## Merge Requests
+
+		* **[Rel one title](https://gitlab.example.net/my/project/-/merge_requests/12)**..
+		* **[Rel two title](https://gitlab.example.net/my/project/-/merge_requests/42)**..
+		* **Feature/Rel three**..
+
+		## Other commits
+
+		* **$(short_sha "Release chore") Release chore**..
+		* **$(short_sha "1.0 ChangeLog") 1.0 ChangeLog**..
+		EOF
+    )"
+
+    GIT_MR_EXTENDED=1
+    run mr_description
+    assert_output --partial "$(cat <<- EOF
+		## Other commits
+
+		* **$(short_sha "Release chore") Release chore**..
+		  With an extended description..
+		* **$(short_sha "1.0 ChangeLog") 1.0 ChangeLog**..
+		EOF
+    )"
+}
+
+@test "Replaces release sections in MR description" {
+    local description; description="$(cat <<- EOF
+		# Title
+
+		Intro
+
+		## Merge Requests
+
+		* **old MR**..
+
+		## Other commits
+
+		* **old commit**..
+		  with extended description..
+
+		General notes, keep me.
+		EOF
+    )"
+    local sections; sections="$(cat <<- EOF
+		## Merge Requests
+
+		* **new MR**..
+
+		## Other commits
+
+		* **new commit**..
+		  with better description..
+		EOF
+    )"
+
+    run mr_release_description_replace "$description" "$sections"
+    assert_output "$(cat <<- EOF
+		# Title
+
+		Intro
+
+		## Merge Requests
+
+		* **new MR**..
+
+		## Other commits
+
+		* **new commit**..
+		  with better description..
+
+		General notes, keep me.
+		EOF
+    )"
+
+    description="$(cat <<- EOF
+		# Title
+
+		## Other commits
+
+		* **old commit**..
+		  with extended description..
+
+		## Merge Requests
+
+		* **old MR**..
+		  with some context..
+
+		General notes, keep me.
+		EOF
+    )"
+    run mr_release_description_replace "$description" "$sections"
+    assert_output "$(cat <<- EOF
+		# Title
+
+		## Merge Requests
+
+		* **new MR**..
+
+		## Other commits
+
+		* **new commit**..
+		  with better description..
+
+		General notes, keep me.
+		EOF
+    )"
+
+    description="$(cat <<- EOF
+		# Title
+
+		Intro
+		EOF
+    )"
+    run mr_release_description_replace "$description" "$sections"
+    assert_output "$(cat <<- EOF
+		# Title
+
+		Intro
+
+		## Merge Requests
+
+		* **new MR**..
+
+		## Other commits
+
+		* **new commit**..
+		  with better description..
+		EOF
+    )"
+}
+
+@test "Updates release MR description" {
+    load "test_helper/gitlab-mock-release.bash"
+    git switch release/1.0
+
+    GIT_MR_RELEASE=1
+    GIT_MR_YES=1
+    gitlab_merge_request_update() {
+        echo "$2" > release-update.json
+        echo '{}'
+    }
+
+    run mr_update
+    assert_success
+    assert_output --partial "$(cat <<- EOF
+		Release notes.
+
+		## Merge Requests
+
+		* **[Rel one title](https://gitlab.example.net/my/project/-/merge_requests/12)**..
+		* **[Rel two title](https://gitlab.example.net/my/project/-/merge_requests/42)**..
+		* **Feature/Rel three**..
+
+		## Other commits
+
+		* **$(short_sha "Release chore") Release chore**..
+		* **$(short_sha "1.0 ChangeLog") 1.0 ChangeLog**..
+
+		General notes, keep me.
+		EOF
+    )"
+    assert_output --partial "Do you want to update the merge request description? -> yes"
+
+    run jq -r '.description' release-update.json
+    assert_output --partial "* **[Rel two title](https://gitlab.example.net/my/project/-/merge_requests/42)**.."
+    assert_output --partial "General notes, keep me."
+    rm release-update.json
 }
 
 ################################################################################

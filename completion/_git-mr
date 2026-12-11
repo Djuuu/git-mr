@@ -91,6 +91,7 @@ _git-mr() {
         '(-e --extended)'{-e,--extended}'[use full commit messages in description]'
         '(-s --short)'{-s,--short}'[use short commit messages in description]'
         '(--no-commits)'--no-commits'[omit commit list from description]'
+        '(--release)'--release'[list merged merge requests instead of commits]'
     );; esac
     case $mr_action in default|open|status|menu-status) opts+=(
         '(--no-color)'--no-color'[disable terminal colors]'

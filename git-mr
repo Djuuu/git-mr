@@ -19,6 +19,13 @@ git_base_branch() {
     [[ $branch != "$default_branch" ]] || exit "$ERR_GIT" # On default branch
     git_branch_exists "$branch"        || exit "$ERR_GIT" # Branch does not exist
 
+    # Release branches contain merged branches: nearest branch in history would be the last merged one
+    if mr_is_release "$branch"; then
+        echo_debug "Base branch: $default_branch"
+        echo "$default_branch"
+        return 0
+    fi
+
     # Nearest branch in commit history
     local base_branch
     local refs_logs; refs_logs=$(git log --oneline --decorate "${branch}" \
@@ -127,7 +134,7 @@ git_commits() {
     local source_branch=${1:-$(git_current_branch)}
     local target_branch=${2:-${GIT_MR_TARGET:-$(git_base_branch "$source_branch")}}
 
-    git log --oneline --reverse --topo-order --no-decorate "${target_branch}..${source_branch}"
+    git log --oneline --reverse --topo-order --no-decorate "${@:3}" "${target_branch}..${source_branch}"
 }
 
 git_commits_hybrid() {
@@ -148,7 +155,7 @@ git_commits_extended() {
 
     local format="${prefix}%h %s${suffix}%n%b${end}"
 
-    git log --reverse --topo-order --no-decorate --format="${format}" "${target_branch}".."${source_branch}" |
+    git log --reverse --topo-order --no-decorate --format="${format}" "${@:3}" "${target_branch}".."${source_branch}" |
         grep -v "^${end}" | # remove trailing blank line
         sed -r "s/${end}$//g" # remove trailing body end for bodies without trailing blank line
 }
@@ -484,6 +491,7 @@ markdown_link() {
 
 markdown_list() {
     local content=$1
+    [[ -n $content ]] || return 0
 
     local prefix="* ${MD_BOLD}"
     local suffix="${MD_BOLD}${MD_BR}"
@@ -493,6 +501,7 @@ markdown_list() {
 
 markdown_indent_list_items() {
     local content=$1
+    [[ -n $content ]] || return 0
 
     local list_prefix_pattern
     list_prefix_pattern="$(regex_escape "* ${MD_BOLD}")"
@@ -1208,16 +1217,23 @@ gitlab_find_merge_request() {
 
 guess_issue_code() {
     [[ -z $git_mr_unguessable_issue_code ]] || return
-    [[ -n $JIRA_CODE_PATTERN ]] || { echo_error "JIRA_CODE_PATTERN not set - unable to guess issue code"; return "$ERR_MR_ENV"; }
 
     local branch=${1:-$(git_current_branch)}
+
+    # Release branches are not expected to be named after an issue
+    local warn=1; mr_is_release "$branch" && warn=
+
+    if [[ -z $JIRA_CODE_PATTERN ]]; then
+        [[ -n $warn ]] && echo_error "JIRA_CODE_PATTERN not set - unable to guess issue code"
+        return "$ERR_MR_ENV"
+    fi
 
     local issue_code; issue_code=$(echo "${branch}" |
         grep -Eo "$JIRA_CODE_PATTERN" |
         tail -n1)
 
     if [[ -z $issue_code ]]; then
-        echo_error "Unable to guess issue code"
+        [[ -n $warn ]] && echo_error "Unable to guess issue code"
         return 1
     fi
 
@@ -1266,9 +1282,9 @@ mr_commit_list() {
     local target_branch=${2:-${GIT_MR_TARGET:-$(git_base_branch "$source_branch")}}
 
     if [[ $GIT_MR_EXTENDED -eq 1 ]]; then
-        markdown_indent_list_items "$(git_commits_extended "$source_branch" "$target_branch")"
+        markdown_indent_list_items "$(git_commits_extended "$source_branch" "$target_branch" "${@:3}")"
     else
-        markdown_list "$(git_commits "$source_branch" "$target_branch")"
+        markdown_list "$(git_commits "$source_branch" "$target_branch" "${@:3}")"
     fi
 }
 
@@ -1279,7 +1295,9 @@ mr_description() {
 
     local title; title=$(mr_title "$source_branch" "$issue_code")
 
-    if [[ "${GIT_MR_NO_COMMITS}" == "1" ]]; then
+    if mr_is_release "$source_branch"; then
+        printf '%s\n\n\n%s\n\n' "$(markdown_title "$title")" "$(mr_release_sections "$source_branch" "$target_branch")"
+    elif [[ $GIT_MR_NO_COMMITS -eq 1 ]]; then
         mr_print_description "$title"
     else
         mr_print_description "$title" "$(mr_commit_list "$source_branch" "$target_branch")"
@@ -1612,7 +1630,214 @@ mr_print_status() {
 
 
 ################################################################################
-# Merge request description functions
+# Merge request update functions
+
+mr_update_commits_description() {
+    local source_branch=$1
+    local target_branch=$2
+    local mr_title=$3
+    local mr_url=$4
+    local mr_description=$5
+
+    # Init commit lists
+
+    local commit_reference_combo; commit_reference_combo=$(git_commits_hybrid "$source_branch" "$target_branch")
+
+    local current_commits_long; current_commits_long=$(echo "$commit_reference_combo" | cut -d ' ' -f1)
+    local current_commits_short; current_commits_short=$(echo "$commit_reference_combo" | cut -d ' ' -f2)
+    local commit_messages; commit_messages=$(echo "$commit_reference_combo" | cut -d ' ' -f3-)
+
+    local old_commit_lines; old_commit_lines=$(echo "$mr_description" | grep -P "${_git_mr_commit_regex}")
+
+    local old_commits;      old_commits=$(echo "$old_commit_lines" |
+        sed -r -e "s/^${_git_mr_commit_prefix}(${_git_mr_commit_ref})\s.*/\1/g" \
+            -e "s/^${_git_mr_commit_prefix}\[(${_git_mr_commit_ref})\]\(http[^)]+\)\s.*/\1/g")
+
+    local old_commits_array oIFS current_commits_long_array current_commits_short_array current_commits_messages_array
+    oIFS=$IFS; IFS=$'\n'
+    # shellcheck disable=SC2206
+    current_commits_long_array=($current_commits_long)
+    # shellcheck disable=SC2206
+    current_commits_short_array=($current_commits_short)
+    # shellcheck disable=SC2206
+    current_commits_messages_array=($commit_messages)
+
+    # shellcheck disable=SC2206
+    old_commits_array=($old_commits)
+    IFS=$oIFS
+
+    # Prepare full commit list replacement
+    local last_commit_line
+    if [[ $GIT_MR_REPLACE_COMMITS -eq 1 ]]; then
+        local commits_start_line; commits_start_line=$(mr_description_first_commit_line "$mr_description")
+        local commits_end_line; commits_end_line=$(mr_description_last_commit_line "$mr_description")
+
+        if [[ $commits_start_line -gt 0 && $commits_end_line -gt 0 ]]; then
+            # Remove old commits from description, keeping leading and/or trailing blank lines
+            IFS= read -rd '' mr_description < <(echo "$mr_description" | sed "${commits_start_line},${commits_end_line}d")
+            # Remember line where to insert new commits
+            last_commit_line=$((commits_start_line - 1)); [[ $last_commit_line -ge 1 ]] || last_commit_line=1
+        fi
+
+        # All MR commits will be added as new commits
+        old_commits_array=()
+    fi
+
+    local updated_commit_count=0
+    local upgraded_link_count=0
+    local new_commit_messages_display=()
+    local new_commit_messages_content=()
+
+    local new_description_display="$mr_description"
+    local new_description_content="$mr_description"
+
+    local sameColor="lightblue"
+    local updatedColor="orange"
+    local newColor="green"
+    local wrongColor="lightred"
+
+    # Iterate over commit lists, compare sha-1 and update description
+    for i in ${!current_commits_long_array[*]}; do
+
+        local oldSha=${old_commits_array[$i]}
+
+        local currSha=${current_commits_short_array[$i]}
+        local currShaaaa=${current_commits_long_array[$i]}
+        local currMsg=${current_commits_messages_array[$i]}
+
+        local oldCommitUrl="$mr_url/diffs?commit_id=$oldSha"
+        local currCommitUrl="$mr_url/diffs?commit_id=$currShaaaa"
+
+        local msgSuffix matchOldCommitUrl matchOldLogOrLink matchOldLog matchLink
+
+        msgSuffix="(.*)($(regex_escape "$MD_BOLD"))($(regex_escape "$MD_BR"))?"
+        matchOldCommitUrl="$(regex_escape "$oldCommitUrl")[0-9a-fA-F]*"
+
+        matchOldLogOrLink="^(${_git_mr_commit_prefix})(${oldSha}|\[${oldSha}\]\(${matchOldCommitUrl}\)) ${msgSuffix}"
+        matchOldLog="^(${_git_mr_commit_prefix})(${oldSha}) ${msgSuffix}"
+        matchLink="^(${_git_mr_commit_prefix})(\[${oldSha}\]\(${matchOldCommitUrl}\)) ${msgSuffix}"
+
+        #local link_icon="🔗"
+        local link_icon="\xF0\x9F\x94\x97" # Workaround for sed / is_mb_char / mbrtowc bug (Windows)
+
+        local consoleShaColor
+        if [[ -n $oldSha ]]; then if [[ $oldSha == "$currSha" ]]; then
+            consoleShaColor="$sameColor";        else
+            consoleShaColor="$updatedColor"; fi; else
+            consoleShaColor="$newColor";     fi
+
+        local forConsole_converted forConsole_link forDescription forDescriptionNew
+        forConsole_converted="\1$(colorize "$currSha" "$consoleShaColor")${link_icon}✔ \3\4${MD_BR}"
+        forConsole_link="\1$(colorize "$currSha" "$consoleShaColor")${link_icon} \3\4${MD_BR}"
+        forDescription="\1[$currSha]($(regex_escape "$currCommitUrl")) \3\4${MD_BR}"
+        forDescriptionNew="\1[$currSha]($(regex_escape "$currCommitUrl")) \3"
+
+        local new_description_display_before
+        if [[ -n $oldSha ]]; then
+            # Existing commit
+            new_description_display_before="$new_description_display"
+
+            # shellcheck disable=SC2001
+            new_description_display=$(echo "$new_description_display" | sed -r -e "s/${matchOldLog}/${forConsole_converted}/g")
+            if [[ "$new_description_display" != "$new_description_display_before" ]]; then
+                upgraded_link_count=$((upgraded_link_count + 1))
+            else
+                # shellcheck disable=SC2001
+                new_description_display=$(echo "$new_description_display" | sed -r -e "s/${matchLink}/${forConsole_link}/g")
+            fi
+
+            # shellcheck disable=SC2001
+            new_description_content=$(echo "$new_description_content" | sed -r -e "s/${matchOldLogOrLink}/${forDescription}/g")
+
+            if [[ $oldSha != "$currSha" ]]; then
+                # Updated commit
+                updated_commit_count=$((updated_commit_count + 1))
+            fi
+        else
+            # New commit
+            local new_commit_line_display new_commit_line_content
+
+            if [[ $GIT_MR_EXTENDED -eq 1 ]]; then
+                # shellcheck disable=SC2001
+                new_commit_line_display="$(git_commit_extended_console_display "$currSha")"
+                # shellcheck disable=SC2001
+                new_commit_line_content="$(echo "$new_commit_line_display" | sed -r -e "s/^(\* \*\*)(${currSha}) (.*)/${forDescriptionNew}/")"
+                # shellcheck disable=SC2001
+                new_commit_line_display="$(echo "$new_commit_line_display" |
+                    sed -r -e "s/^(\* \*\*)(${currSha}) (.*)$/\1$(colorize "$currSha" "$consoleShaColor")${link_icon} \3/"
+                )"
+            else
+                new_commit_line_display="$(colorize "$currSha" "$consoleShaColor")🔗 ${currMsg}"
+                new_commit_line_content="[$currSha]($currCommitUrl) ${currMsg}"
+            fi
+
+            new_commit_messages_display+=("$new_commit_line_display")
+            new_commit_messages_content+=("$new_commit_line_content")
+        fi
+    done
+
+    local old_commit_count=${#old_commits_array[@]}
+    local current_commit_count=${#current_commits_short_array[@]}
+    local new_commit_count=${#new_commit_messages_content[@]}
+    local unknown_commit_count=$((old_commit_count - current_commit_count))
+
+    if [[ $unknown_commit_count -gt 0 ]]; then
+        for (( i = current_commit_count; i < old_commit_count; i++ )); do
+            oldSha="${old_commits_array[$i]}"
+            new_description_display=${new_description_display//"$oldSha"/"$(colorize "$oldSha" "$wrongColor")"}
+        done
+    else
+        unknown_commit_count=0
+    fi
+
+    # implode arrays
+    local new_commit_messages_display_str; new_commit_messages_display_str=$(printf "%s\n" "${new_commit_messages_display[@]}")
+    local new_commit_messages_content_str; new_commit_messages_content_str=$(printf "%s\n" "${new_commit_messages_content[@]}")
+
+    if [[ $new_commit_count -gt 0 ]]; then
+        # Find last commit line in current description (when not replacing whole commit list)
+        [[ -z $last_commit_line ]] &&
+            last_commit_line=$(mr_description_last_commit_line "$mr_description")
+
+        new_description_display=$(mr_description_insert_new_commits "$new_description_display" "$new_commit_messages_display_str" "$last_commit_line" true)
+        new_description_content=$(mr_description_insert_new_commits "$new_description_content" "$new_commit_messages_content_str" "$last_commit_line")
+    fi
+
+    # Print updated merge request description
+    echo
+    mr_print_title "$mr_title" "$mr_url"
+    echo
+    echo "$new_description_display"
+    echo
+    echo "--------------------------------------------------------------------------------"
+    echo
+    if [[ $upgraded_link_count -gt 0 ]]; then
+        echo "   upgraded links: $(colorize "$upgraded_link_count" "$sameColor") 🔗"
+    fi
+    if [[ $updated_commit_count -gt 0 ]]; then
+        echo "  updated commits: $(colorize "$updated_commit_count" "$updatedColor")"
+    fi
+    if [[ $new_commit_count -gt 0 ]]; then
+        echo "      new commits: $(colorize "$new_commit_count"     "$newColor")"
+    fi
+    if [[ $unknown_commit_count -gt 0 ]]; then
+        echo
+        echo "  unknown commits: $(colorize "$unknown_commit_count" "$wrongColor")"
+    fi
+    echo
+
+    # Propose update if changes are detected
+
+    if [[ $unknown_commit_count -gt 0 ]]; then
+        echo_error "Current description has ${unknown_commit_count} more commit(s) than found in branch, given target '${target_branch}'."
+        echo_error "You might want to check your target branch or update the description manually."
+        echo_error
+    fi
+
+    if [[ $((upgraded_link_count + updated_commit_count + new_commit_count)) -gt 0 ]]; then
+        mr_update_confirm_description "$source_branch" "$new_description_content"
+    fi
+}
 
 mr_description_first_commit_line() {
     local mr_description=$1
@@ -1690,6 +1915,157 @@ mr_description_print_new_commits() {
     if [[ $GIT_MR_EXTENDED -eq 1 ]]; then
         markdown_indent_list_items "$new_commits"; else
         markdown_list              "$new_commits"; fi
+}
+
+mr_update_confirm_description() {
+    local source_branch=$1
+    local new_description=$2
+
+    update_prompt=1
+
+    local remote; remote=$(gitlab_remote)
+    local remote_branch="${remote}/${source_branch}"
+
+    local should_update_description=0
+    if [[ "$(git rev-parse "$source_branch")" != "$(git rev-parse "$remote_branch")" ]]; then
+        echo_error "Remote branch on ${remote} is not up-to-date with local branch ${source_branch}."
+        if confirm "Update merge request description anyway?"; then
+            should_update_description=1
+        fi
+    elif confirm "Do you want to update the merge request description?"; then
+        should_update_description=1
+    fi
+
+    if [[ $should_update_description -eq 1 ]]; then
+        mr_update_data=$(jq_build "description" "$new_description" "$mr_update_data") || exit "$ERR_MR"
+    fi
+}
+
+
+################################################################################
+# Release merge request functions
+
+mr_is_release() {
+    local branch=${1:-$(git_current_branch)}
+
+    [[ $GIT_MR_RELEASE -eq 1 ]] && return 0
+
+    [[ -n $GIT_MR_RELEASE_BRANCH_PATTERN && $branch =~ $GIT_MR_RELEASE_BRANCH_PATTERN ]]
+}
+
+mr_release_merge_request() {
+    local subject=$1
+    local body=$2
+    local project_url=$3
+
+    local merge_request_reference_regex='See merge request ([^[:space:]]*)!([0-9]+)'
+    if [[ $body =~ $merge_request_reference_regex ]]; then
+        local reference_project=${BASH_REMATCH[1]}
+        local reference_iid=${BASH_REMATCH[2]}
+        if [[ -z $reference_project || $reference_project == "$project_url" ]]; then
+            gitlab_merge_request "$reference_iid" "$project_url" && return 0
+        fi
+    fi
+
+    local merge_branch_regex="^Merge branch '([^']+)'"
+    [[ $subject =~ $merge_branch_regex ]] || return "$ERR_GITLAB"
+    local source_branch=${BASH_REMATCH[1]}
+
+    local result
+    result=$(gitlab_project_request "$project_url" \
+        "merge_requests?state=all&view=simple&source_branch=$(urlencode "$source_branch")&order_by=created_at&sort=desc") || return $?
+
+    # Most recent merge request, preferring non-closed ones
+    echo "$result" | jq -e '(map(select(.state != "closed")) + .)[0] // empty'
+}
+
+mr_release_merge_request_list() {
+    local source_branch=${1:-$(git_current_branch)}
+    local target_branch=${2:-${GIT_MR_TARGET:-$(git_base_branch "$source_branch")}}
+
+    local project_url; project_url=$(gitlab_project_url) || exit $?
+
+    local merge_branch_regex="^Merge branch '([^']+)'"
+
+    local subject body merge_request
+    while IFS= read -r -d '' subject && IFS= read -r -d '' body; do
+        if merge_request=$(mr_release_merge_request "$subject" "$body" "$project_url"); then
+            markdown_link "$(gitlab_extract_title "$merge_request")" "$(gitlab_extract_url "$merge_request")"
+        elif [[ $subject =~ $merge_branch_regex ]]; then
+            echo_error "No merge request found for branch '${BASH_REMATCH[1]}'"
+            git_titlize_branch "${BASH_REMATCH[1]}"
+        else
+            echo_error "No merge request found for merge: ${subject}"
+            echo "${subject}"
+        fi
+    done < <(git log --first-parent --merges --reverse -z --format='%s%x00%b' "${target_branch}..${source_branch}")
+}
+
+mr_release_sections() {
+    local source_branch=${1:-$(git_current_branch)}
+    local target_branch=${2:-${GIT_MR_TARGET:-$(git_base_branch "$source_branch")}}
+
+    local merge_requests
+    merge_requests=$(markdown_list "$(mr_release_merge_request_list "$source_branch" "$target_branch")")
+    printf '## Merge Requests\n\n%s\n' "$merge_requests"
+
+    local other_commits
+    other_commits=$(mr_commit_list "$source_branch" "$target_branch" --first-parent --no-merges)
+    if [[ -n $other_commits ]]; then
+        printf '\n## Other commits\n\n%s\n' "$other_commits"
+    fi
+}
+
+mr_update_release_description() {
+    local source_branch=$1
+    local target_branch=$2
+    local mr_title=$3
+    local mr_url=$4
+    local mr_description=$5
+
+    local sections; sections=$(mr_release_sections "$source_branch" "$target_branch")
+    local new_description; new_description=$(mr_release_description_replace "$mr_description" "$sections")
+
+    echo
+    mr_print_title "$mr_title" "$mr_url"
+    echo
+    echo "$new_description"
+    echo
+    echo "--------------------------------------------------------------------------------"
+    echo
+
+    if [[ $new_description != "$(printf '%s' "$mr_description")" ]]; then
+        mr_update_confirm_description "$source_branch" "$new_description"
+    fi
+}
+
+# Replace release sections in description (or append them when missing)
+# Like the commit list, a section ends at the first line which is not a list item, indented or blank
+mr_release_description_replace() {
+    local mr_description=$1
+    local sections=$2
+
+    local section_content_regex='^(\* |  |$)'
+
+    local line content in_section inserted
+    while IFS= read -r line; do
+        content=${line%$'\r'}
+        if [[ $content == "## Merge Requests" || $content == "## Other commits" ]]; then
+            in_section=1
+            if [[ -z $inserted ]]; then
+                printf '%s\n\n' "$sections"
+                inserted=1
+            fi
+            continue
+        fi
+
+        [[ -n $in_section && $content =~ $section_content_regex ]] && continue
+        in_section=
+
+        echo "$line"
+    done <<< "$mr_description"
+
+    [[ -n $inserted ]] || printf '\n%s\n' "$sections"
 }
 
 
@@ -2595,223 +2971,14 @@ mr_update() {
     gitlab_load_approvals "$mr_url"
     gitlab_load_threads "$mr_url"
 
-    # Init commit lists
+    local remote; remote=$(gitlab_remote)
 
-    local commit_reference_combo; commit_reference_combo=$(git_commits_hybrid "$source_branch" "$target_branch")
-
-    local current_commits_long; current_commits_long=$(echo "$commit_reference_combo" | cut -d ' ' -f1)
-    local current_commits_short; current_commits_short=$(echo "$commit_reference_combo" | cut -d ' ' -f2)
-    local commit_messages; commit_messages=$(echo "$commit_reference_combo" | cut -d ' ' -f3-)
-
-    local old_commit_lines; old_commit_lines=$(echo "$mr_description" | grep -P "${_git_mr_commit_regex}")
-
-    local old_commits;      old_commits=$(echo "$old_commit_lines" |
-        sed -r -e "s/^${_git_mr_commit_prefix}(${_git_mr_commit_ref})\s.*/\1/g" \
-               -e "s/^${_git_mr_commit_prefix}\[(${_git_mr_commit_ref})\]\(http[^)]+\)\s.*/\1/g")
-
-    local old_commits_array oIFS current_commits_long_array current_commits_short_array current_commits_messages_array
-    oIFS=$IFS; IFS=$'\n'
-        # shellcheck disable=SC2206
-        current_commits_long_array=($current_commits_long)
-        # shellcheck disable=SC2206
-        current_commits_short_array=($current_commits_short)
-        # shellcheck disable=SC2206
-        current_commits_messages_array=($commit_messages)
-
-        # shellcheck disable=SC2206
-        old_commits_array=($old_commits)
-    IFS=$oIFS
-
-    # Prepare full commit list replacement
-    local last_commit_line
-    if [[ $GIT_MR_REPLACE_COMMITS -eq 1 ]]; then
-        local commits_start_line; commits_start_line=$(mr_description_first_commit_line "$mr_description")
-        local commits_end_line; commits_end_line=$(mr_description_last_commit_line "$mr_description")
-
-        if [[ $commits_start_line -gt 0 && $commits_end_line -gt 0 ]]; then
-            # Remove old commits from description, keeping leading and/or trailing blank lines
-            IFS= read -rd '' mr_description < <(echo "$mr_description" | sed "${commits_start_line},${commits_end_line}d")
-            # Remember line where to insert new commits
-            last_commit_line=$((commits_start_line - 1)); [[ $last_commit_line -ge 1 ]] || last_commit_line=1
-        fi
-
-        # All MR commits will be added as new commits
-        old_commits_array=()
-    fi
-
-    local updated_commit_count=0
-    local upgraded_link_count=0
-    local new_commit_messages_display=()
-    local new_commit_messages_content=()
-
-    local new_description_display="$mr_description"
-    local new_description_content="$mr_description"
-
-    local sameColor="lightblue"
-    local updatedColor="orange"
-    local newColor="green"
-    local wrongColor="lightred"
-
-    # Iterate over commit lists, compare sha-1 and update description
-    for i in ${!current_commits_long_array[*]}; do
-
-        local oldSha=${old_commits_array[$i]}
-
-        local currSha=${current_commits_short_array[$i]}
-        local currShaaaa=${current_commits_long_array[$i]}
-        local currMsg=${current_commits_messages_array[$i]}
-
-        local oldCommitUrl="$mr_url/diffs?commit_id=$oldSha"
-        local currCommitUrl="$mr_url/diffs?commit_id=$currShaaaa"
-
-        local msgSuffix matchOldCommitUrl matchOldLogOrLink matchOldLog matchLink
-
-        msgSuffix="(.*)($(regex_escape "$MD_BOLD"))($(regex_escape "$MD_BR"))?"
-        matchOldCommitUrl="$(regex_escape "$oldCommitUrl")[0-9a-fA-F]*"
-
-        matchOldLogOrLink="^(${_git_mr_commit_prefix})(${oldSha}|\[${oldSha}\]\(${matchOldCommitUrl}\)) ${msgSuffix}"
-        matchOldLog="^(${_git_mr_commit_prefix})(${oldSha}) ${msgSuffix}"
-        matchLink="^(${_git_mr_commit_prefix})(\[${oldSha}\]\(${matchOldCommitUrl}\)) ${msgSuffix}"
-
-        #local link_icon="🔗"
-        local link_icon="\xF0\x9F\x94\x97" # Workaround for sed / is_mb_char / mbrtowc bug (Windows)
-
-        local consoleShaColor
-        if [[ -n $oldSha ]]; then if [[ $oldSha == "$currSha" ]]; then
-            consoleShaColor="$sameColor";        else
-            consoleShaColor="$updatedColor"; fi; else
-            consoleShaColor="$newColor";     fi
-
-        local forConsole_converted forConsole_link forDescription forDescriptionNew
-        forConsole_converted="\1$(colorize "$currSha" "$consoleShaColor")${link_icon}✔ \3\4${MD_BR}"
-        forConsole_link="\1$(colorize "$currSha" "$consoleShaColor")${link_icon} \3\4${MD_BR}"
-        forDescription="\1[$currSha]($(regex_escape "$currCommitUrl")) \3\4${MD_BR}"
-        forDescriptionNew="\1[$currSha]($(regex_escape "$currCommitUrl")) \3"
-
-        local new_description_display_before
-        if [[ -n $oldSha ]]; then
-            # Existing commit
-            # echo "🚧 Existing"
-            new_description_display_before="$new_description_display"
-
-            # shellcheck disable=SC2001
-            new_description_display=$(echo "$new_description_display" | sed -r -e "s/${matchOldLog}/${forConsole_converted}/g")
-            if [[ "$new_description_display" != "$new_description_display_before" ]]; then
-                upgraded_link_count=$((upgraded_link_count + 1))
-            else
-                # shellcheck disable=SC2001
-                new_description_display=$(echo "$new_description_display" | sed -r -e "s/${matchLink}/${forConsole_link}/g")
-            fi
-
-            # shellcheck disable=SC2001
-            new_description_content=$(echo "$new_description_content" | sed -r -e "s/${matchOldLogOrLink}/${forDescription}/g")
-
-            if [[ $oldSha != "$currSha" ]]; then
-                # Updated commit
-                updated_commit_count=$((updated_commit_count + 1))
-            fi
-        else
-            # New commit
-            local new_commit_line_display new_commit_line_content
-
-            if [[ $GIT_MR_EXTENDED -eq 1 ]]; then
-                # shellcheck disable=SC2001
-                new_commit_line_display="$(git_commit_extended_console_display "$currSha")"
-                # shellcheck disable=SC2001
-                new_commit_line_content="$(echo "$new_commit_line_display" | sed -r -e "s/^(\* \*\*)(${currSha}) (.*)/${forDescriptionNew}/")"
-                # shellcheck disable=SC2001
-                new_commit_line_display="$(echo "$new_commit_line_display" |
-                    sed -r -e "s/^(\* \*\*)(${currSha}) (.*)$/\1$(colorize "$currSha" "$consoleShaColor")${link_icon} \3/"
-                )"
-            else
-                new_commit_line_display="$(colorize "$currSha" "$consoleShaColor")🔗 ${currMsg}"
-                new_commit_line_content="[$currSha]($currCommitUrl) ${currMsg}"
-            fi
-
-            new_commit_messages_display+=("$new_commit_line_display")
-            new_commit_messages_content+=("$new_commit_line_content")
-        fi
-    done
-
-    local old_commit_count=${#old_commits_array[@]}
-    local current_commit_count=${#current_commits_short_array[@]}
-    local new_commit_count=${#new_commit_messages_content[@]}
-    local unknown_commit_count=$((old_commit_count - current_commit_count))
-
-    if [[ $unknown_commit_count -gt 0 ]]; then
-        for (( i = current_commit_count; i < old_commit_count; i++ )); do
-            oldSha="${old_commits_array[$i]}"
-            new_description_display=${new_description_display//"$oldSha"/"$(colorize "$oldSha" "$wrongColor")"}
-        done
-    else
-        unknown_commit_count=0
-    fi
-
-    # implode arrays
-    local new_commit_messages_display_str; new_commit_messages_display_str=$(printf "%s\n" "${new_commit_messages_display[@]}")
-    local new_commit_messages_content_str; new_commit_messages_content_str=$(printf "%s\n" "${new_commit_messages_content[@]}")
-
-    if [[ $new_commit_count -gt 0 ]]; then
-        # Find last commit line in current description (when not replacing whole commit list)
-        [[ -z $last_commit_line ]] &&
-            last_commit_line=$(mr_description_last_commit_line "$mr_description")
-
-        new_description_display=$(mr_description_insert_new_commits "$new_description_display" "$new_commit_messages_display_str" "$last_commit_line" true)
-        new_description_content=$(mr_description_insert_new_commits "$new_description_content" "$new_commit_messages_content_str" "$last_commit_line")
-    fi
-
-    # Print updated merge request description
-    echo
-    mr_print_title "$mr_title" "$mr_url"
-    echo
-    echo "$new_description_display"
-    echo
-    echo "--------------------------------------------------------------------------------"
-    echo
-    if [[ $upgraded_link_count -gt 0 ]]; then
-        echo "   upgraded links: $(colorize "$upgraded_link_count" "$sameColor") 🔗"
-    fi
-    if [[ $updated_commit_count -gt 0 ]]; then
-        echo "  updated commits: $(colorize "$updated_commit_count" "$updatedColor")"
-    fi
-    if [[ $new_commit_count -gt 0 ]]; then
-        echo "      new commits: $(colorize "$new_commit_count"     "$newColor")"
-    fi
-    if [[ $unknown_commit_count -gt 0 ]]; then
-        echo
-        echo "  unknown commits: $(colorize "$unknown_commit_count" "$wrongColor")"
-    fi
-    echo
-
-    # Propose update if changes are detected
-
+    # Propose description update (sets mr_update_data & update_prompt)
     local mr_update_data='{}' update_prompt
-
-    if [[ $unknown_commit_count -gt 0 ]]; then
-        echo_error "Current description has ${unknown_commit_count} more commit(s) than found in branch, given target '${target_branch}'."
-        echo_error "You might want to check your target branch or update the description manually."
-        echo_error
-    fi
-
-    if [[ $((upgraded_link_count + updated_commit_count + new_commit_count)) -gt 0 ]]; then
-        update_prompt=1
-
-        local remote; remote=$(gitlab_remote)
-        local remote_branch="${remote}/${source_branch}"
-
-        local should_update_description=0
-        if [[ "$(git rev-parse "$source_branch")" != "$(git rev-parse "$remote_branch")" ]]; then
-            echo_error "Remote branch on ${remote} is not up-to-date with local branch ${source_branch}."
-            if confirm "Update merge request description anyway?"; then
-                should_update_description=1
-            fi
-        elif confirm "Do you want to update the merge request description?"; then
-            should_update_description=1
-        fi
-
-        if [[ $should_update_description -eq 1 ]]; then
-            mr_update_data=$(jq_build "description" "$new_description_content" "$mr_update_data") || exit "$ERR_MR"
-        fi
+    if mr_is_release "$source_branch"; then
+        mr_update_release_description "$source_branch" "$target_branch" "$mr_title" "$mr_url" "$mr_description"
+    else
+        mr_update_commits_description "$source_branch" "$target_branch" "$mr_title" "$mr_url" "$mr_description"
     fi
 
     # Read existing merge request details
@@ -3354,6 +3521,13 @@ ${b}OPTIONS${r}
        --no-links
            Disable terminal hyperlinks and show merge request URL in \`mr status\` and \`mr menu status\`.
 
+       --release
+           Release branch description (for \`git mr [open|update]\`): list merged merge requests instead of commits.
+           Merge requests are identified from first-parent merge commits ("Merge branch '...'", "See merge request ...!NN"),
+           other commits are listed in an "Other commits" section.
+           With \`git mr update\`, both sections are regenerated.
+           Branches matching \`mr.release-branch-pattern\` (GIT_MR_RELEASE_BRANCH_PATTERN) use it without the option.
+
        -y, --yes
            Bypass confirmation prompts ("yes").
 
@@ -3439,6 +3613,8 @@ EOF
        | mr.git-mr-autofetch-interval                | GIT_MR_AUTOFETCH_INTERVAL             |
        |                                             |                                       |
        | mr.git-mr-cache                             | GIT_MR_CACHE                          |
+       |                                             |                                       |
+       | mr.release-branch-pattern                   | GIT_MR_RELEASE_BRANCH_PATTERN         |
        +---------------------------------------------+---------------------------------------+
 
        To create a Jira API Token, go to: https://id.atlassian.com/manage-profile/security/api-tokens
@@ -3547,6 +3723,7 @@ GIT_MR_TIMEOUT=${GIT_MR_TIMEOUT:-$(git config --get mr.git-mr-timeout || true)}
 GIT_MR_AUTOFETCH=${GIT_MR_AUTOFETCH:-$(git config --get mr.git-mr-autofetch || true)}
 GIT_MR_AUTOFETCH_INTERVAL=${GIT_MR_AUTOFETCH_INTERVAL:-$(git config --get mr.git-mr-autofetch-interval || true)}
 GIT_MR_CACHE=${GIT_MR_CACHE:-$(git config --get mr.git-mr-cache || true)}
+GIT_MR_RELEASE_BRANCH_PATTERN=${GIT_MR_RELEASE_BRANCH_PATTERN:-$(git config --get mr.release-branch-pattern || true)}
 
 # Defaults
 GITLAB_PROJECTS_LIMIT_MEMBER=${GITLAB_PROJECTS_LIMIT_MEMBER:-1}
@@ -3596,6 +3773,7 @@ while [[ $# -gt 0 ]]; do
         -y|--yes)     GIT_MR_YES=1 ;;
         -v|--verbose) GIT_MR_VERBOSE=1 ;;
         --no-commits) GIT_MR_NO_COMMITS=1 ;;
+        --release)    GIT_MR_RELEASE=1 ;;
 
         # mr open
         --silent) GIT_MR_OPEN_SILENT=1 ;;
@@ -3603,7 +3781,7 @@ while [[ $# -gt 0 ]]; do
         # mr update
         -n|--new-section) GIT_MR_UPDATE_NEW_SECTION=1
             case "$2" in
-                -c|--code | -t|--target | -e|--extended | -s|--short | --no-color|--no-links | -y|--yes | -v|--verbose | -r|--replace-commits | -f|--force | --without-pipeline | --async | --silent | -h) ;;
+                -c|--code | -t|--target | -e|--extended | -s|--short | --no-color|--no-links | --release | -y|--yes | -v|--verbose | -r|--replace-commits | -f|--force | --without-pipeline | --async | --silent | -h) ;;
                 *) GIT_MR_UPDATE_NEW_SECTION_NAME="$2"; shift ;;
             esac ;;
         -r|--replace-commits) GIT_MR_REPLACE_COMMITS=1 ;;

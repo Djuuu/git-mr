@@ -82,6 +82,12 @@ Prepares a merge request description, with link to Jira ticket and current branc
   Disable terminal hyperlinks and show merge request URL in `mr status` and `mr menu status`.
 * `--no-commits`  
   Do not display the list of commits in the merge request description.
+* `--release`  
+  Release branch description (for `git mr [open|update]`): list merged merge requests instead of commits.  
+  Merge requests are identified from first-parent merge commits (`Merge branch '...'`, `See merge request ...!NN`),
+  other commits are listed in an "Other commits" section.  
+  With `git mr update`, both sections are regenerated.  
+  Branches matching `mr.release-branch-pattern` (`GIT_MR_RELEASE_BRANCH_PATTERN`) use it without the option.
 * `-y`, `--yes`  
   Bypass confirmation prompts (always answer "yes").
 * `-v`, `--verbose`  
@@ -248,6 +254,9 @@ git config --global mr.jira-ok-id "xx"
 
 # Remember each branch's merge request (in `branch.<name>.mr-iid`) to save a request (defaults to 1)
 # git config --global mr.git-mr-cache 1
+
+# Release branch pattern (extended regex, empty by default): matching branches use `--release` descriptions
+# git config --global mr.release-branch-pattern "^release/"
 ```
 
 **Tip:**  
@@ -313,6 +322,9 @@ export JIRA_OK_ID="xx"
 
 # Remember each branch's merge request (in `branch.<name>.mr-iid`) to save a request (defaults to 1)
 #export GIT_MR_CACHE=1
+
+# Release branch pattern (extended regex, empty by default): matching branches use `--release` descriptions
+#export GIT_MR_RELEASE_BRANCH_PATTERN="^release/"
 ```
 
 Environment-only configuration:
