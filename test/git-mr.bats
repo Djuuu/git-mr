@@ -599,6 +599,9 @@ sha_link() {
 		* **three three three**..
 		EOF
     )"
+
+    run markdown_list ""
+    assert_output ""
 }
 
 @test "Formats markdown list descriptions" {
@@ -618,6 +621,9 @@ sha_link() {
 		  blah..
 		EOF
     )"
+
+    run markdown_indent_list_items ""
+    assert_output ""
 }
 
 ################################################################################

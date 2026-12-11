@@ -484,6 +484,7 @@ markdown_link() {
 
 markdown_list() {
     local content=$1
+    [[ -n $content ]] || return 0
 
     local prefix="* ${MD_BOLD}"
     local suffix="${MD_BOLD}${MD_BR}"
@@ -493,6 +494,7 @@ markdown_list() {
 
 markdown_indent_list_items() {
     local content=$1
+    [[ -n $content ]] || return 0
 
     local list_prefix_pattern
     list_prefix_pattern="$(regex_escape "* ${MD_BOLD}")"
